@@ -17,6 +17,7 @@
 """
 import argparse
 import hashlib
+import itertools
 import json
 import os
 import re
@@ -44,7 +45,8 @@ AGENTIC_DATASET = DATA_DIR / "cvdp_v1.1.0_agentic_code_generation_no_commercial.
 DIFF_ORDER = {"easy": 0, "medium": 1, "hard": 2}
 CONFIGS = {
     "single_shot": "裸模型单发：只给 TASK.md + mini-repo，一次回复，无工具",
-    "l5": "平台 L5 工作流：领域工具、接口卡、平台侧隐藏 harness 判分",
+    "l5": "平台单层 L5：领域工具、接口卡、平台侧隐藏 harness 判分",
+    "flow": "平台缺陷修复流程：L1 观测 → L2 归因 → L5d 修复 → L8 结论",
 }
 
 
@@ -317,8 +319,10 @@ def _run_single_shot(case, problem, cfg):
         }
 
 
-def _find_l5_package(w, case_id):
+def _find_l5_package(w, case_id, template=None):
     for task in w.tasks().values():
+        if template and task.get("flow_template") != template:
+            continue
         matched = any(case_id in (b.get("case_ids") or [])
                       for b in (task.get("benchmarks") or []))
         if not matched:
@@ -377,8 +381,9 @@ def _l5_row(w, case, pkg_id):
     }
 
 
-def _create_l5_task(case):
-    slug = "cvdp-cmp-" + _safe_slug(case["case_id"].removeprefix("cvdp_agentic_"))
+def _create_l5_task(case, template="cvdp_rtl"):
+    prefix = "cvdp-cmp-flow-" if template == "bug_fix_with_attribution" else "cvdp-cmp-l5-"
+    slug = prefix + _safe_slug(case["case_id"].removeprefix("cvdp_agentic_"))
     task_id = f"TASK-{slug}"
     w = wf.WF(wf.default_root())
     if task_id in w.tasks():
@@ -388,12 +393,20 @@ def _create_l5_task(case):
            "--slug", slug,
            "--goal", f"实现 {case['case_id']} 的目标 RTL，使隐藏 harness 通过",
            "--benchmark", "cvdp", "--case", f"cvdp:{case['case_id']}",
-           "--template", "cvdp_rtl", "--create",
+           "--template", template, "--create",
            "--as", "cvdp-compare", "--agent", "cvdp-compare"]
     p = subprocess.run(cmd, cwd=str(ROOT), text=True, capture_output=True)
     if p.returncode != 0:
         raise RuntimeError((p.stderr or p.stdout or "task-new 失败")[-1000:])
     return task_id
+
+
+def _first_package(w, task_id):
+    task = w.tasks().get(task_id) or {}
+    for it in task.get("iterations") or []:
+        for pkg_id in it.get("package_ids") or []:
+            return pkg_id
+    return None
 
 
 def _wait_job(job_id, timeout_s=7200):
@@ -408,39 +421,55 @@ def _wait_job(job_id, timeout_s=7200):
     return {"status": "timeout", "error": f"作业 {job_id} 超时"}
 
 
-def _run_l5(case, create=False):
+def _run_l5(case, create=False, config="l5"):
+    template = "bug_fix_with_attribution" if config == "flow" else "cvdp_rtl"
     w = wf.WF(wf.default_root())
-    task, pkg_id = _find_l5_package(w, case["case_id"])
+    task, pkg_id = _find_l5_package(w, case["case_id"], template=template)
     if pkg_id:
         return _l5_row(w, case, pkg_id)
     if not create:
         return {
-            "run_id": f"CMP-L5-{case['case_id']}", "case_id": case["case_id"],
-            "config": "l5", "status": "missing", "verdict": "", "turns": 0,
+            "run_id": f"CMP-{config.upper()}-{case['case_id']}", "case_id": case["case_id"],
+            "config": config, "status": "missing", "verdict": "", "turns": 0,
             "duration_s": None, "package_id": "", "result_id": "",
-            "error": "没有 L5 层包；加 --create-l5 创建并派发",
+            "error": "没有对应层包；加 --create-l5 创建并派发",
         }
     try:
-        _create_l5_task(case)
+        task_id = _create_l5_task(case, template=template)
         w = wf.WF(wf.default_root())
-        _, pkg_id = _find_l5_package(w, case["case_id"])
+        _, pkg_id = _find_l5_package(w, case["case_id"], template=template)
         if not pkg_id:
             raise RuntimeError("已创建任务，但没有找到 L5 层包")
-        job = runtime.MANAGER.start(pkg_id, auto=False, by="cvdp-compare",
+        start_pkg = pkg_id
+        if config == "flow":
+            start_pkg = _first_package(w, task_id)
+            if not start_pkg:
+                raise RuntimeError("流程任务没有可派发的首层包")
+        job = runtime.MANAGER.start(start_pkg, auto=(config == "flow"), by="cvdp-compare",
                                     agent="benchmark-harness")
         done = _wait_job(job["job_id"])
         if done.get("status") == "timeout":
             return {
-                "run_id": f"CMP-L5-{case['case_id']}", "case_id": case["case_id"],
-                "config": "l5", "status": "error", "verdict": "", "turns": done.get("turns", 0),
+                "run_id": f"CMP-{config.upper()}-{case['case_id']}", "case_id": case["case_id"],
+                "config": config, "status": "error", "verdict": "", "turns": done.get("turns", 0),
                 "duration_s": None, "package_id": pkg_id, "result_id": "",
                 "error": done.get("error", "超时"),
+            }
+        _, pkg_id = _find_l5_package(wf.WF(wf.default_root()), case["case_id"], template=template)
+        if not pkg_id:
+            return {
+                "run_id": f"CMP-{config.upper()}-{case['case_id']}", "case_id": case["case_id"],
+                "config": config, "status": "error", "verdict": "",
+                "turns": done.get("turns", 0), "duration_s": done.get("duration_s"),
+                "package_id": start_pkg, "result_id": "",
+                "error": f"流程未到 L5：job={done.get('status')} "
+                         f"gate={done.get('gate_verdict', '')}",
             }
         return _l5_row(wf.WF(wf.default_root()), case, pkg_id)
     except Exception as e:  # noqa: BLE001
         return {
-            "run_id": f"CMP-L5-{case['case_id']}", "case_id": case["case_id"],
-            "config": "l5", "status": "error", "verdict": "", "turns": 0,
+            "run_id": f"CMP-{config.upper()}-{case['case_id']}", "case_id": case["case_id"],
+            "config": config, "status": "error", "verdict": "", "turns": 0,
             "duration_s": None, "package_id": "", "result_id": "",
             "error": f"{type(e).__name__}: {e}",
         }
@@ -486,7 +515,7 @@ def cmd_run(args):
         if args.config == "single_shot":
             row = _run_single_shot(case, problems[case["case_id"]], cfg)
         else:
-            row = _run_l5(case, create=args.create_l5)
+            row = _run_l5(case, create=args.create_l5, config=args.config)
         row["recorded_at"] = _now()
         row["experiment_id"] = "CVDP-COMPARE-20261130"
         _append_jsonl(EXPERIMENT_DIR / "runs.jsonl", row)
@@ -541,17 +570,25 @@ def cmd_report(args):
             lo, hi = _wilson(p, npass + nfail)
             lines.append(f"- case-level pass@1：{p:.1%}（95% Wilson {lo:.1%}–{hi:.1%}）")
         lines.append("")
-    paired = []
-    for cid in cases:
-        a = latest.get((cid, "single_shot"))
-        b = latest.get((cid, "l5"))
-        if a and b and a["status"] in ("pass", "fail") and b["status"] in ("pass", "fail"):
-            paired.append((cid, a["status"], b["status"]))
     lines.append("## 配对结果")
     lines.append("")
-    if not paired:
+    present = [c for c in CONFIGS if any(key[1] == c for key in latest)]
+    pairs = list(itertools.combinations(present, 2)) if len(present) >= 2 else []
+    if not pairs:
         lines.append("还没有同一 case 上两个配置都完成判分的结果。")
-    else:
+    for left, right in pairs:
+        paired = []
+        for cid in cases:
+            a = latest.get((cid, left))
+            b = latest.get((cid, right))
+            if a and b and a["status"] in ("pass", "fail") and b["status"] in ("pass", "fail"):
+                paired.append((cid, a["status"], b["status"]))
+        lines.append(f"### {left} vs {right}")
+        lines.append("")
+        if not paired:
+            lines.append("没有同一 case 上两边都完成判分的结果。")
+            lines.append("")
+            continue
         a_pass = sum(1 for _, x, _ in paired if x == "pass")
         b_pass = sum(1 for _, _, y in paired if y == "pass")
         both = sum(1 for _, x, y in paired if x == y == "pass")
@@ -560,16 +597,17 @@ def cmd_report(args):
         b_only = sum(1 for _, x, y in paired if x == "fail" and y == "pass")
         lines.append(f"- 配对 case：{len(paired)}")
         lines.append(f"- 未配对 case：{len(cases) - len(paired)}（只出现在一个配置或基建错误，不进入对比）")
-        lines.append(f"- single_shot 通过：{a_pass}；l5 通过：{b_pass}")
-        lines.append(f"- 两者都过：{both}；都失败：{neither}；single_shot 独过：{a_only}；l5 独过：{b_only}")
+        lines.append(f"- {left} 通过：{a_pass}；{right} 通过：{b_pass}")
+        lines.append(f"- 两者都过：{both}；都失败：{neither}；{left} 独过：{a_only}；{right} 独过：{b_only}")
         lines.append("")
-        lines.append("| case | single_shot | l5 |")
+        lines.append(f"| case | {left} | {right} |")
         lines.append("|---|---|---|")
         for cid, x, y in paired:
             lines.append(f"| `{cid}` | {x} | {y} |")
         if len(paired) < 3:
             lines.append("")
             lines.append("> 当前配对 case 少于 3 个，只能验证评测链路，不能据此判断配置优劣。")
+        lines.append("")
     lines += ["", "## 口径与限制", "",
               "- PASS/FAIL 都来自平台侧隐藏 harness；agent 自建测试不能替代。",
               "- 已看过的题和标注 defect 的题默认不进分母；基建错误单独计数。",

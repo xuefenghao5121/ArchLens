@@ -13,7 +13,9 @@
   的 pytest parametrize 展开；PASS/FAIL 只看隐藏 harness 退出状态。
 - 基建错误（API 超时、构建/环境错误、缺层包）记录为 `error`/`missing`，不算 agent 失败。
 - 单发基线：只给 `TASK.md` + mini-repo，一次回复，无工具、无反馈。
-- L5：平台层包 + 领域工具 + 平台侧判分；优先复用已有层包，缺包时 `--create-l5`。
+- L5：平台单层 L5，领域工具 + 平台侧判分；优先复用已有层包，缺包时 `--create-l5`。
+- flow：平台缺陷修复流程 L1 观测 → L2 归因 → L5d 修复 → L8 结论；
+  不是强行套完整八层，因为 CVDP 的 spec-to-RTL 没有 L3 方案选择、L6 集成、L7 剂量实验。
 - 统计：case-level pass@1、按难度分层、配对表；点估计旁给 Wilson 95% 区间。
 
 ## 用法
@@ -28,6 +30,9 @@ python3 platform/tools/cvdp_compare.py run --config single_shot --limit 5
 # 3. L5：先复用已有层包；没有层包才加 --create-l5
 python3 platform/tools/cvdp_compare.py run --config l5 --limit 5
 python3 platform/tools/cvdp_compare.py run --config l5 --limit 5 --create-l5
+
+# 3b. 平台缺陷修复流程（L1→L2→L5d→L8），自动逐层派发
+python3 platform/tools/cvdp_compare.py run --config flow --limit 3 --create-l5
 
 # 4. 配对报告
 python3 platform/tools/cvdp_compare.py report
@@ -52,7 +57,8 @@ python3 platform/tools/cvdp_compare.py run --config single_shot \
 
 已完成最小 pilot：`barrel_shifter_0002` 在单发和 L5 上都通过；APG 的单发请求
 在模型端连续超时/返回空内容，记为基建错误，未进入配对。当前只有 1 个配对 case，
-只能验证链路，不能判断配置优劣。
+只能验证链路，不能判断配置优劣。`flow` 配置（L1→L2→L5d→L8）已接入但尚未跑 pilot；
+首次运行时 `--create-l5` 会创建四层包并自动串行派发。
 
 ## 解读限制
 
