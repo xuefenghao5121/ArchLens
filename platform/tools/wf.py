@@ -835,6 +835,10 @@ class WF:
         # 5. 层特定规则
         rule_errs = LAYER_RULES.get(layer, lambda w, e: [])(self, env)
         blocks += [f"layer-{layer}: {e}" for e in rule_errs]
+        # 5a. 流程模板的额外字段（bug_fix_simple 的 root_cause 等）：写进 brief，也在核对时检查
+        for k in (env.get("payload") or {}).get("_template_required") or []:
+            if not str((env.get("payload") or {}).get(k) or "").strip():
+                blocks.append(f"template: payload.{k} 为空——本流程模板要求")
 
         # 5b. 层接口卡（只对新建任务下的层包强制）：交给下游的结论必须成文、限长、可核对；
         #     标「实测」的结论必须指向登记在册且通过的测试结果
@@ -4105,6 +4109,11 @@ def _print_brief(w, args):
     print("\n## 本层必须交出（核对时逐项检查）")
     for name in guide["deliverables"]:
         print(f"- [ ] {name}")
+    req = (env.get("payload") or {}).get("_template_required") or []
+    if req:
+        print("\n## 模板额外要求（核对时会检查）")
+        for k in req:
+            print(f"- [ ] payload.{k}")
     if _is_new_package(env):
         print("\n## 本层接口卡（写进 envelope 的 `interface`；不写或不对，核对不通过）")
         print(f"- question：本层要回答的问题（≤{IFACE_LIMITS['question']} 字）")
