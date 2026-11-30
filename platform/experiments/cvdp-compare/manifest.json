@@ -1,0 +1,41 @@
+{
+ "experiment_id": "CVDP-COMPARE-20261130",
+ "created_at": "2026-11-30T20:30:52",
+ "purpose": "在同一批 unseen CVDP agentic case 上比较单发基线与平台 L5 工作流",
+ "dataset": "benchmarks/cvdp-data/cvdp_v1.1.0_agentic_code_generation_no_commercial.jsonl",
+ "dataset_sha256": "2007f4311ed731a985a4ed9187479ad2cfc2462bc4013eba0d72a9f35642fdcf",
+ "case_list": "platform/experiments/cvdp-compare/cases.jsonl",
+ "case_count": 43,
+ "selection": {
+  "kind": "agentic",
+  "exclude_seen": true,
+  "exclude_defect": true,
+  "limit": 0
+ },
+ "configs": {
+  "single_shot": {
+   "description": "裸模型单发：只给 TASK.md + mini-repo，一次回复，无工具",
+   "turns": "single_shot=1；l5=运行时 max_turns"
+  },
+  "l5": {
+   "description": "平台 L5 工作流：领域工具、接口卡、平台侧隐藏 harness 判分",
+   "turns": "single_shot=1；l5=运行时 max_turns"
+  }
+ },
+ "scoring": {
+  "executor": "platform",
+  "runner": "benchmarks/cvdp-data/cvdp_runner.py",
+  "verdict": "cvdp_runner exit status",
+  "parameterization": "按 test_runner.py 的 pytest parametrize 展开"
+ },
+ "exclusions": {
+  "seen": "exposure.seen=true 不进入能力结论",
+  "defect": "cases.jsonl 的 defect 字段非空不进入分母",
+  "infra_errors": "API/构建/环境错误记录为 error，不算 agent fail"
+ },
+ "metrics": [
+  "case-level pass@1",
+  "per-difficulty pass@1",
+  "paired pass/fail"
+ ]
+}

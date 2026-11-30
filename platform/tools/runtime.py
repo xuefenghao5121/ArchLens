@@ -328,10 +328,12 @@ def _run_tool(job, name, args, cfg):
     return {"error": f"未知工具：{name}"}
 
 
-def _chat(cfg, messages, tools=None, tool_choice=None, on_retry=None):
+def _chat(cfg, messages, tools=None, tool_choice=None, on_retry=None, max_tokens=None):
     url = cfg["base_url"].rstrip("/") + "/chat/completions"
     tool_list = TOOLS if tools is None else tools
     body = {"model": cfg["model"], "messages": messages, "temperature": 0.2}
+    if max_tokens:
+        body["max_tokens"] = int(max_tokens)
     if tool_list:
         body["tools"] = tool_list
         if tool_choice:
