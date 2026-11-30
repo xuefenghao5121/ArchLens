@@ -217,9 +217,16 @@ def _case_root(case):
     if not re.fullmatch(r"[A-Za-z0-9._-]+", case or ""):
         raise ValueError("非法案例名")
     hits = sorted(Path(wf.REPO_ROOT).glob(f"missions/*/cases/{case}"))
-    if not hits:
-        raise ValueError(f"找不到案例：{case}")
-    return hits[0]
+    if hits:
+        return hits[0]
+    # CVDP 评测包：full id（cvdp_agentic_xxx）和短名（xxx）都认
+    short = case.removeprefix("cvdp_agentic_").removeprefix("cvdp_copilot_")
+    base = Path(wf.REPO_ROOT) / "benchmarks" / "cvdp-data" / "eval_packets"
+    for name in (case, short):
+        p = base / name
+        if p.is_dir():
+            return p
+    raise ValueError(f"找不到案例：{case}")
 
 
 def _text(path, limit=4000):
@@ -403,8 +410,11 @@ def _tool_benchmarks(job, args, w):
 
 
 def _tool_case_list(job, args, w):
-    cases = sorted({p.name for p in Path(wf.REPO_ROOT).glob("missions/*/cases/*") if p.is_dir()})
-    return {"cases": cases}
+    cases = {p.name for p in Path(wf.REPO_ROOT).glob("missions/*/cases/*") if p.is_dir()}
+    cvdp = Path(wf.REPO_ROOT) / "benchmarks" / "cvdp-data" / "eval_packets"
+    if cvdp.is_dir():
+        cases.update(f"cvdp_agentic_{p.name}" for p in cvdp.iterdir() if p.is_dir())
+    return {"cases": sorted(cases)}
 
 
 def _tool_case_inspect(job, args, w):
@@ -414,7 +424,8 @@ def _tool_case_inspect(job, args, w):
                        or p.name.lower() == "case.json" or "patch" in p.name.lower())]
     out = {"case": root.name, "files": visible[:50]}
     # 任务输入红线：只给 base_commit 检出 + issue 文本；golden patch / RESULT 是判分材料，不暴露。
-    for name in ("meta.txt", "issue.txt"):
+    # CVDP 评测包则给 TASK.md / DEPLOY.txt（都在可见输入清单里）。
+    for name in ("meta.txt", "issue.txt", "TASK.md", "DEPLOY.txt"):
         p = root / name
         if p.is_file():
             out[name] = _text(p, 2500)

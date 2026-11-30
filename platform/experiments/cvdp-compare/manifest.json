@@ -1,11 +1,12 @@
 {
  "experiment_id": "CVDP-COMPARE-20261130",
- "created_at": "2026-11-30T21:44:10",
+ "created_at": "2026-11-30T22:46:55",
  "purpose": "在同一批 unseen CVDP agentic case 上比较单发基线与平台 L5 工作流",
  "dataset": "benchmarks/cvdp-data/cvdp_v1.1.0_agentic_code_generation_no_commercial.jsonl",
  "dataset_sha256": "2007f4311ed731a985a4ed9187479ad2cfc2462bc4013eba0d72a9f35642fdcf",
  "case_list": "platform/experiments/cvdp-compare/cases.jsonl",
  "case_count": 43,
+ "eval_packet_count": 43,
  "selection": {
   "kind": "agentic",
   "exclude_seen": true,

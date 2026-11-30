@@ -55,10 +55,16 @@ python3 platform/tools/cvdp_compare.py run --config single_shot \
 
 ## 当前状态
 
-已完成最小 pilot：`barrel_shifter_0002` 在单发和 L5 上都通过；APG 的单发请求
-在模型端连续超时/返回空内容，记为基建错误，未进入配对。当前只有 1 个配对 case，
-只能验证链路，不能判断配置优劣。`flow` 配置（L1→L2→L5d→L8）已接入但尚未跑 pilot；
-首次运行时 `--create-l5` 会创建四层包并自动串行派发。
+已跑 L5 pilot：`barrel_shifter_0002` PASS；`arithmetic_progression_generator_0001`
+FAIL（零长度边界）；`lfsr_0005` FAIL（输出 PRBS 不一致）。`axis_broadcaster_0001`
+首跑时还没有可见输入包，结果不计；补包后的重跑在模型端点连续超时，已人工停止。
+因此有效 L5 是 1/3。
+
+`single_shot` 只有 barrel 得到有效结果（PASS）；APG/axis/lfsr 都卡在模型端点
+超时或只返回 reasoning、不返回最终内容，记为基建错误，不进入配对。
+
+`flow` 配置已接入，但 L1 需要人签字，且 CVDP case 输入包要先生成；当前没有
+可用的 flow 判分结果。`flow` 不适合无人值守批量跑，除非人逐层签字。
 
 ## 解读限制
 

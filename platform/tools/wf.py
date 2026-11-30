@@ -877,9 +877,10 @@ class WF:
                 needs_decision = True
                 warns.append(f"层 {layer} 需要人签字：还没有人签（或内容改过之后要重签）")
 
-        # 7. 平台侧判分：CVDP 这类 oracle.executor=platform 的 benchmark 必须有一条平台跑出的结果
+        # 7. 平台侧判分：CVDP 这类 oracle.executor=platform 的 benchmark，在产出 RTL 的 L5 必须有平台结果
+        #    L1/L2/L4 等上游层还没有 RTL，不能拿“没有平台判分”把它们拦死；下游层也不重复要求。
         pbench = _platform_benchmark_for(self, env) if platform_bench else None
-        if pbench:
+        if pbench and layer == "L5":
             source_results = [results[r] for r in v.get("test_result_refs", []) if r in results
                               and results[r].get("source") == "platform-benchmark"]
             if not source_results:

@@ -17,6 +17,7 @@
 """
 import argparse
 import hashlib
+import importlib.util
 import itertools
 import json
 import os
@@ -43,6 +44,12 @@ RUNNER = DATA_DIR / "cvdp_runner.py"
 AGENTIC_DATASET = DATA_DIR / "cvdp_v1.1.0_agentic_code_generation_no_commercial.jsonl"
 
 DIFF_ORDER = {"easy": 0, "medium": 1, "hard": 2}
+SUBMIT_TOOL = {"type": "function", "function": {
+    "name": "submit_files",
+    "description": "提交最终 RTL 文件；这是单发基线唯一的输出动作，不执行其他工具。",
+    "parameters": {"type": "object", "required": ["files"], "properties": {
+        "files": {"type": "object", "description": "相对路径 -> 完整文件内容",
+                  "additionalProperties": {"type": "string"}}}}}}
 CONFIGS = {
     "single_shot": "裸模型单发：只给 TASK.md + mini-repo，一次回复，无工具",
     "l5": "平台单层 L5：领域工具、接口卡、平台侧隐藏 harness 判分",
@@ -108,6 +115,37 @@ def _target_path(problem):
     return f"rtl/{top}.sv" if top else ""
 
 
+def _ensure_eval_packet(case_id, problem):
+    """为没有人工评测包的 case 生成可见输入包（TASK.md + repo + DEPLOY.txt）。
+
+    只写 prompt/context 与目标路径，不写 harness/patch；生成物在 benchmarks/cvdp-data
+    下，和现有人工包同一布局，L5 的 case_inspect/case_read 才能看到。
+    """
+    short = case_id.removeprefix("cvdp_agentic_").removeprefix("cvdp_copilot_")
+    base = DATA_DIR / "eval_packets" / short
+    if (base / "TASK.md").is_file():
+        return base
+    base.mkdir(parents=True, exist_ok=True)
+    (base / "TASK.md").write_text(problem.get("prompt") or "", encoding="utf-8")
+    for name, text in (problem.get("context") or {}).items():
+        p = base / "repo" / name
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text, encoding="utf-8")
+    top = ""
+    env = ((problem.get("harness") or {}).get("src/.env") or "")
+    for line in env.splitlines():
+        if line.strip().startswith("TOPLEVEL"):
+            top = line.split("=", 1)[-1].strip()
+    target = _target_path(problem)
+    lines = ["目标文件（你的解法写到这些相对路径，可覆盖已有文件）:"]
+    if target:
+        lines.append(f"  {target}")
+    if top:
+        lines.append(f"顶层模块名（综合顶层）: {top}")
+    (base / "DEPLOY.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return base
+
+
 def _select_cases(include_seen=False, include_defects=False):
     """从已登记案例清单里选 unseen agentic；默认排除已看过的题和题目缺陷。"""
     rows = _load_jsonl(CASES_SRC)
@@ -132,9 +170,13 @@ def cmd_prepare(args):
         cases = cases[: args.limit]
     problems = _load_problems()
     selected = []
+    packets = 0
     for r in cases:
         p = problems.get(r["id"]) or {}
         target = _target_path(p)
+        if p:
+            _ensure_eval_packet(r["id"], p)
+            packets += 1
         selected.append({
             "case_id": r["id"],
             "title": r.get("title", ""),
@@ -161,6 +203,7 @@ def cmd_prepare(args):
         "dataset_sha256": _sha256(AGENTIC_DATASET),
         "case_list": str(cases_path.relative_to(ROOT)),
         "case_count": len(selected),
+        "eval_packet_count": packets,
         "selection": {
             "kind": "agentic",
             "exclude_seen": not args.include_seen,
@@ -199,7 +242,7 @@ def _visible_prompt(problem, target):
     context = problem.get("context") or {}
     parts = [
         "你是 RTL 工程师。根据 TASK.md 和 repo 实现/修复目标 RTL。",
-        "只输出一个 JSON 对象：键是相对路径，值是完整文件内容；不要输出解释。",
+        "只调用 submit_files 提交最终文件，不要输出分析；files 的键是相对路径，值是完整文件内容。",
         f"目标路径：{target or '按 TASK.md 指定'}",
         "",
         "## TASK.md",
@@ -268,29 +311,35 @@ def _run_single_shot(case, problem, cfg):
     raw_dir = EXPERIMENT_DIR / "raw"
     raw_dir.mkdir(parents=True, exist_ok=True)
     try:
-        text = ""
-        for empty_try in range(1, 3):
-            msg = runtime._chat(
-                cfg,
-                [{"role": "system", "content": "你是严谨的 RTL 工程师。直接给出最终答案，"
-                                               "不要输出分析或思考过程；只按用户给的规格工作。"},
-                 {"role": "user", "content": _visible_prompt(problem, target)}],
-                tools=[],
-                on_retry=lambda a, n, e: retries.append({"attempt": a, "of": n, "error": e}),
-                max_tokens=32768,
-            )
-            text = (msg.get("content") or "").strip()
-            if text:
+        msg = runtime._chat(
+            cfg,
+            [{"role": "system", "content": "你是严谨的 RTL 工程师。直接给出最终答案，"
+                                           "不要输出分析或思考过程；只按用户给的规格工作。"},
+             {"role": "user", "content": _visible_prompt(problem, target)}],
+            tools=[SUBMIT_TOOL],
+            tool_choice={"type": "function", "function": {"name": "submit_files"}},
+            on_retry=lambda a, n, e: retries.append({"attempt": a, "of": n, "error": e}),
+            max_tokens=8192,
+        )
+        raw = json.dumps(msg, ensure_ascii=False)
+        (raw_dir / f"{run_id}.txt").write_text(raw, encoding="utf-8")
+        files = {}
+        for call in msg.get("tool_calls") or []:
+            fn = call.get("function") or {}
+            if fn.get("name") != "submit_files":
+                continue
+            try:
+                args = json.loads(fn.get("arguments") or "{}")
+            except json.JSONDecodeError:
+                continue
+            if isinstance(args.get("files"), dict):
+                files = _extract_files(json.dumps({"files": args["files"]},
+                                                  ensure_ascii=False), target)
                 break
-            retries.append({"attempt": empty_try, "of": 2, "error": "模型返回空内容",
-                            "reasoning_chars": len(msg.get("reasoning_content") or "")})
-            time.sleep(2)
-        if not text:
-            raise RuntimeError("模型连续返回空内容")
-        (raw_dir / f"{run_id}.txt").write_text(text, encoding="utf-8")
-        files = _extract_files(text, target)
         if not files:
-            raise RuntimeError("模型回复里没有可解析的 RTL 文件")
+            files = _extract_files(msg.get("content") or "", target)
+        if not files:
+            raise RuntimeError("模型没有提交可解析的 RTL 文件")
         work = Path(tempfile.mkdtemp(prefix=f"cmp-single-{_safe_slug(case['case_id'])}-"))
         try:
             for rel, content in files.items():
@@ -320,7 +369,9 @@ def _run_single_shot(case, problem, cfg):
 
 
 def _find_l5_package(w, case_id, template=None):
-    for task in w.tasks().values():
+    tasks = sorted(w.tasks().values(),
+                   key=lambda t: str(t.get("created_at") or ""), reverse=True)
+    for task in tasks:
         if template and task.get("flow_template") != template:
             continue
         matched = any(case_id in (b.get("case_ids") or [])
@@ -361,19 +412,19 @@ def _latest_l5_job(pkg_id):
     return None
 
 
-def _l5_row(w, case, pkg_id):
+def _l5_row(w, case, pkg_id, config="l5"):
     result = _latest_platform_result(w, pkg_id)
     job = _latest_l5_job(pkg_id)
     if not result:
         return {
-            "run_id": f"CMP-L5-{case['case_id']}", "case_id": case["case_id"],
-            "config": "l5", "status": "missing", "verdict": "", "turns": 0,
+            "run_id": f"CMP-{config.upper()}-{case['case_id']}", "case_id": case["case_id"],
+            "config": config, "status": "missing", "verdict": "", "turns": 0,
             "duration_s": None, "package_id": pkg_id, "result_id": "",
             "error": "L5 层包存在，但没有平台侧判分结果",
         }
     return {
-        "run_id": f"CMP-L5-{case['case_id']}", "case_id": case["case_id"],
-        "config": "l5", "status": result.get("verdict", ""),
+        "run_id": f"CMP-{config.upper()}-{case['case_id']}", "case_id": case["case_id"],
+        "config": config, "status": result.get("verdict", ""),
         "verdict": result.get("verdict", ""), "turns": (job or {}).get("turns", 0),
         "duration_s": (job or {}).get("duration_s"),
         "package_id": pkg_id, "result_id": result.get("result_id", ""),
@@ -384,10 +435,20 @@ def _l5_row(w, case, pkg_id):
 def _create_l5_task(case, template="cvdp_rtl"):
     prefix = "cvdp-cmp-flow-" if template == "bug_fix_with_attribution" else "cvdp-cmp-l5-"
     slug = prefix + _safe_slug(case["case_id"].removeprefix("cvdp_agentic_"))
-    task_id = f"TASK-{slug}"
     w = wf.WF(wf.default_root())
-    if task_id in w.tasks():
-        return task_id
+
+    def existing():
+        for tid, task in w.tasks().items():
+            if task.get("flow_template") != template:
+                continue
+            if any(case["case_id"] in (b.get("case_ids") or [])
+                   for b in (task.get("benchmarks") or [])):
+                return tid
+        return None
+
+    hit = existing()
+    if hit:
+        return hit
     cmd = [sys.executable, str(ROOT / "platform" / "tools" / "wf.py"), "task-new",
            "--title", f"CVDP 对比：{case['case_id']}",
            "--slug", slug,
@@ -398,7 +459,11 @@ def _create_l5_task(case, template="cvdp_rtl"):
     p = subprocess.run(cmd, cwd=str(ROOT), text=True, capture_output=True)
     if p.returncode != 0:
         raise RuntimeError((p.stderr or p.stdout or "task-new 失败")[-1000:])
-    return task_id
+    w = wf.WF(wf.default_root())
+    hit = existing()
+    if not hit:
+        raise RuntimeError("task-new 后找不到对应任务")
+    return hit
 
 
 def _first_package(w, task_id):
@@ -426,7 +491,10 @@ def _run_l5(case, create=False, config="l5"):
     w = wf.WF(wf.default_root())
     task, pkg_id = _find_l5_package(w, case["case_id"], template=template)
     if pkg_id:
-        return _l5_row(w, case, pkg_id)
+        row = _l5_row(w, case, pkg_id, config=config)
+        # 包存在但还没判分：--create-l5 时继续派发，而不是把 missing 当成最终结果
+        if row["status"] != "missing" or not create:
+            return row
     if not create:
         return {
             "run_id": f"CMP-{config.upper()}-{case['case_id']}", "case_id": case["case_id"],
@@ -465,7 +533,18 @@ def _run_l5(case, create=False, config="l5"):
                 "error": f"流程未到 L5：job={done.get('status')} "
                          f"gate={done.get('gate_verdict', '')}",
             }
-        return _l5_row(wf.WF(wf.default_root()), case, pkg_id)
+        row = _l5_row(wf.WF(wf.default_root()), case, pkg_id, config=config)
+        if row["status"] == "missing":
+            if done.get("status") == "needs_decision":
+                row["status"] = "blocked_signoff"
+                row["error"] = (f"流程停在人签字：gate={done.get('gate_verdict', '')} "
+                                f"decision={done.get('signoff_decision_id', '')}")
+            else:
+                row["status"] = "error"
+                row["error"] = (f"L5 包未产出平台判分：job={done.get('status')} "
+                                f"gate={done.get('gate_verdict', '')} "
+                                f"error={done.get('error', '')}")
+        return row
     except Exception as e:  # noqa: BLE001
         return {
             "run_id": f"CMP-{config.upper()}-{case['case_id']}", "case_id": case["case_id"],
@@ -489,7 +568,19 @@ def _load_runs():
     return _load_jsonl(path)
 
 
+def _ensure_runtime_python():
+    """L5/flow 走 LangGraph；系统 python 没装时自动切到平台运行时 venv。"""
+    if importlib.util.find_spec("langgraph"):
+        return
+    py = ROOT / ".venv-runtime" / "bin" / "python"
+    if py.exists() and Path(sys.executable) != py:
+        os.execv(str(py), [str(py), str(Path(__file__).resolve()), *sys.argv[1:]])
+    raise SystemExit("L5/flow 需要 LangGraph：请用 .venv-runtime/bin/python 运行")
+
+
 def cmd_run(args):
+    if args.config in ("l5", "flow"):
+        _ensure_runtime_python()
     cases = _load_cases()
     by_id = {c["case_id"]: c for c in cases}
     picked = []
@@ -505,17 +596,23 @@ def cmd_run(args):
     cfg = runtime.load_config() if args.config == "single_shot" else None
     if args.config == "single_shot" and not (cfg.get("base_url") and cfg.get("model") and cfg.get("api_key")):
         raise SystemExit("运行时还没配置模型：先在运行时配置 base_url / model / api_key")
-    problems = _load_problems() if args.config == "single_shot" else {}
+    problems = _load_problems()
     n = 0
     for case in picked:
         if not args.force and (case["case_id"], args.config) in existing:
             print(f"跳过（已有结果）：{case['case_id']} {args.config}")
             continue
         print(f"[{args.config}] {case['case_id']} ...", flush=True)
-        if args.config == "single_shot":
-            row = _run_single_shot(case, problems[case["case_id"]], cfg)
+        if case["case_id"] not in problems:
+            row = {"run_id": f"CMP-{args.config.upper()}-{case['case_id']}",
+                   "case_id": case["case_id"], "config": args.config,
+                   "status": "error", "verdict": "", "error": "数据集里找不到这个 case"}
         else:
-            row = _run_l5(case, create=args.create_l5, config=args.config)
+            _ensure_eval_packet(case["case_id"], problems[case["case_id"]])
+            if args.config == "single_shot":
+                row = _run_single_shot(case, problems[case["case_id"]], cfg)
+            else:
+                row = _run_l5(case, create=args.create_l5, config=args.config)
         row["recorded_at"] = _now()
         row["experiment_id"] = "CVDP-COMPARE-20261130"
         _append_jsonl(EXPERIMENT_DIR / "runs.jsonl", row)
@@ -538,7 +635,8 @@ def _summary(rows):
     out = {}
     for r in rows:
         c = r["config"]
-        s = out.setdefault(c, {"pass": 0, "fail": 0, "error": 0, "missing": 0})
+        s = out.setdefault(c, {"pass": 0, "fail": 0, "error": 0, "missing": 0,
+                               "blocked_signoff": 0})
         s[r["status"] if r["status"] in s else "error"] += 1
     return out
 
@@ -548,7 +646,11 @@ def cmd_report(args):
     rows = _load_runs()
     latest = {}
     for r in rows:
-        latest[(r["case_id"], r["config"])] = r
+        key = (r["case_id"], r["config"])
+        cur = latest.get(key)
+        # 基建错误不能覆盖之前的有效判分；新的 pass/fail 才更新结论
+        if cur is None or r["status"] in ("pass", "fail") or cur["status"] not in ("pass", "fail"):
+            latest[key] = r
     lines = ["# CVDP 对比试验报告", "",
              f"生成时间：{_now()}；case 清单：{len(cases)} 个冻结 case。", "",
              "> 注意：各配置已判分的 case 数可能不同，单看某一配置的 pass@1 不能横向比较；"
@@ -560,11 +662,11 @@ def cmd_report(args):
             continue
         npass = sum(1 for r in rs if r["status"] == "pass")
         nfail = sum(1 for r in rs if r["status"] == "fail")
-        nerr = sum(1 for r in rs if r["status"] in ("error", "missing"))
+        nerr = sum(1 for r in rs if r["status"] in ("error", "missing", "blocked_signoff"))
         lines.append(f"### {config}")
         lines.append("")
         lines.append(f"- 已判分：{npass + nfail}（pass {npass} / fail {nfail}）")
-        lines.append(f"- 基建错误/缺结果：{nerr}")
+        lines.append(f"- 基建错误/缺结果/待人签字：{nerr}")
         if npass + nfail:
             p = npass / (npass + nfail)
             lo, hi = _wilson(p, npass + nfail)
