@@ -114,18 +114,21 @@ def mutate(t, pid, fn):
 
 def sign(t, pid, who="alice", dtype="ratify"):
     dec = quiet(t.add_decision, dtype, "probe 签字", "high", who, summary="probe",
-                scope=pid, content_sha=wf.interface_hash(env_of(t, pid)))
+                scope=pid, content_sha=wf.content_hash(env_of(t, pid)), content_kind=wf.CONTENT_HASH_KIND)
     mutate(t, pid, lambda e: e["decision_refs"].append(dec["decision_id"]))
 
 
-def add_test(t, pid, run_file=None, verdict="pass"):
-    """与 `wf test-register --run-artifact … --verdict …` 落库的记录相同：verdict 由调用方给。"""
+def add_test(t, pid, run_file=None, verdict="pass", bound=True):
+    """与 `wf test-register --run-artifact … --verdict …` 落库的记录相同：verdict 由调用方给。
+    bound=True 时把当前包工件的哈希写进运行记录，模拟引擎自己的登记路径。"""
     tst = quiet(t.add_test_def, {"test_id": f"TST-{uuid.uuid4().hex[:6]}", "proposition": "p",
                                  "metric": "m", "predicted_direction": "d", "failure_condition": "f",
                                  "validity_scope": "s", "package_ref": pid})
     run = {"run_id": f"RUN-{uuid.uuid4().hex[:6]}", "test_ref": tst["test_id"],
            "run_status": "completed", "environment_hash": "unspecified",
            "started_at": wf.now(), "package_ref": pid}
+    if bound:
+        run["artifact_hashes"] = wf._current_artifact_hashes(env_of(t, pid))
     if run_file:
         run["raw_result_artifact"] = quiet(t.register_artifact, run_file, "stats",
                                            agent="probe")["artifact_id"]
@@ -200,8 +203,18 @@ def p01_self_reported_pass(t, root):
     record("C01", "L5 一条测试也没登记", "未验证", f"核对结果 = {v}", v != "unresolved")
 
 
+def valid_l2(t, slug):
+    """P02/C02 需要一个真实存在且已核对通过的 L2：P06/P07 修好之后，
+    L3 的 targets_bottleneck 不能再指向一个只借名字的包。"""
+    l2 = new_pkg(t, "L2", f"{slug}-l2", l2_payload())
+    add_test(t, l2)
+    sign(t, l2)
+    gate(t, l2)
+    return l2
+
+
 def p02_payload_change_after_signoff(t, root):
-    payload = l3_payload("PKG-L2-demo-p02")
+    payload = l3_payload(valid_l2(t, "p02"))
     payload["acceptance_criteria"] = {
         "bottleneck_resolution": "瓶颈份额 < 10%",
         "measurement_frames": {"10%": {"frame": "F2", "source": "probe"}}}
@@ -217,7 +230,7 @@ def p02_payload_change_after_signoff(t, root):
            "回到未验证，签字过期要重签",
            f"状态词 = {c['state']['word']}；签字栏 = {human['mark']}", still,
            "内容指纹 interface_hash 只覆盖接口卡；判据、契约、复现命令、结论状态都在 payload 里")
-    ctl = new_pkg(t, "L3", "c02", l3_payload("PKG-L2-demo-c02"))
+    ctl = new_pkg(t, "L3", "c02", l3_payload(valid_l2(t, "c02")))
     sign(t, ctl)
     gate(t, ctl)
     mutate(t, ctl, lambda e: e["interface"]["gives"][0].__setitem__("text", "接口卡上的结论被改写"))
@@ -412,7 +425,7 @@ def p13_layer_agent_signs_off(t, root):
 
     def pending():
         dec = quiet(t.add_decision, "ratify", "probe 待签", "high", "pending-user", summary="probe",
-                    scope=pid, content_sha=wf.interface_hash(env_of(t, pid)))
+                    scope=pid, content_sha=wf.content_hash(env_of(t, pid)), content_kind=wf.CONTENT_HASH_KIND)
         mutate(t, pid, lambda e: e["decision_refs"].append(dec["decision_id"]))
         return dec["decision_id"]
 

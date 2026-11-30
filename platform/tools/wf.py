@@ -46,6 +46,7 @@ import re
 import shutil
 import subprocess
 import sys
+import threading
 import tempfile
 import uuid
 from datetime import datetime
@@ -242,25 +243,38 @@ def validate(instance, schema, path="$", errors=None):
 
 # ---------------------------------------------------------------- 存储
 
+# store 是唯一事实源。服务端请求是串行的，但层 agent 作业跑在同一进程的另一个线程里，
+# 会和请求线程同时读改写信封与登记册。这里用进程内可重入锁把写原语串起来；
+# 跨进程并发（多个 wf 进程同时写）仍需文件锁，当前不宣称支持。
+_WRITE_LOCK = threading.RLock()
+
+
 def load_json(path):
     with open(path, "r", encoding="utf-8") as f:
         return json.load(f)
 
 
 def save_json(path, obj):
-    """原子写：tmp + rename。"""
-    tmp = Path(str(path) + ".tmp")
-    with open(tmp, "w", encoding="utf-8") as f:
-        json.dump(obj, f, ensure_ascii=False, indent=2)
-        f.write("\n")
-    os.replace(tmp, path)
+    """原子写：唯一的临时文件 + rename。固定临时文件名在并发写同一路径时会互相覆盖。"""
+    with _WRITE_LOCK:
+        tmp = Path(f"{path}.{uuid.uuid4().hex}.tmp")
+        try:
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(obj, f, ensure_ascii=False, indent=2)
+                f.write("\n")
+            os.replace(tmp, path)
+        finally:
+            if tmp.exists():
+                tmp.unlink()
 
 
 def append_jsonl(path, obj):
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
-    with open(path, "a", encoding="utf-8") as f:
-        f.write(json.dumps(obj, ensure_ascii=False) + "\n")
+    with _WRITE_LOCK:
+        with open(path, "a", encoding="utf-8") as f:
+            f.write(json.dumps(obj, ensure_ascii=False) + "\n")
+            f.flush()
 
 
 def load_jsonl(path):
@@ -585,7 +599,7 @@ class WF:
     def add_decision(self, decision_type, rationale, confidence, reviewer,
                      selected=None, rejected=None, constraints=None,
                      evidence_refs=None, scope="", agent="",
-                     summary="", task_id="", content_sha=""):
+                     summary="", task_id="", content_sha="", content_kind=""):
         """summary=一句话结论（给界面和审阅者看的标题；rationale 是详细依据）。
         task_id 给出时，决策挂在任务上（章程 / 开迭代 / 封板），而不是某个层包。
         content_sha=做决定时层包接口卡的内容指纹：内容在其后改过，这张回执就显示过期。"""
@@ -609,6 +623,7 @@ class WF:
             rec["task_id"] = task_id
         if content_sha:
             rec["content_sha"] = content_sha
+            rec["content_kind"] = content_kind or "interface-v1"
         errs = validate(rec, self.schema("decision_record"))
         if errs:
             raise SystemExit("决策记录不符合 schema：\n  " + "\n  ".join(errs))
@@ -699,17 +714,19 @@ class WF:
         raise SystemExit(f"错误：找不到层包：{ref}")
 
     def update_envelope(self, env_path, mutate, agent=""):
-        env = load_json(env_path)
-        old_status = env["lifecycle"]["status"]
-        mutate(env)
-        new_status = env["lifecycle"]["status"]
-        env["provenance"]["updated_at"] = now()
-        if old_status != new_status:
-            env["lifecycle"].setdefault("history", []).append(
-                {"at": now(), "from": old_status, "to": new_status,
-                 "by": agent or "wf", "why": "lifecycle change"})
-        save_json(env_path, env)
-        return env
+        # 读-改-写必须在同一把锁里；否则两个线程会基于同一份旧内容各写一次，后者覆盖前者
+        with _WRITE_LOCK:
+            env = load_json(env_path)
+            old_status = env["lifecycle"]["status"]
+            mutate(env)
+            new_status = env["lifecycle"]["status"]
+            env["provenance"]["updated_at"] = now()
+            if old_status != new_status:
+                env["lifecycle"].setdefault("history", []).append(
+                    {"at": now(), "from": old_status, "to": new_status,
+                     "by": agent or "wf", "why": "lifecycle change"})
+            save_json(env_path, env)
+            return env
 
     def domain_pack(self, domain):
         p = self.domains / domain / "pack.json"
@@ -762,6 +779,12 @@ class WF:
                 hashed[aid] = sha256_file(target)
             if hashed[aid] != rec["content_hash"]:
                 blocks.append(f"artifact: {aid} 内容已变化（漂移）——请重新注册新工件并失效下游")
+            # store 里有副本时，工作区原文件仍可能被改：下游构建用的是工作区文件，两边不能静默分叉（P04）
+            orig = Path(rec.get("uri") or "")
+            if rec.get("store_path") and rec.get("uri") and orig.is_file():
+                if sha256_file(orig) != rec["content_hash"]:
+                    blocks.append(f"artifact: {aid} 工作区原文件与登记内容已分叉：{rec.get('uri')}"
+                                  "——请重新登记或恢复原文件")
 
         # 3. 证据/决策/测试引用可解析
         decisions = self.decisions()
@@ -825,11 +848,19 @@ class WF:
                       if d.get("reviewer") not in (None, "", "pending-user")
                       and d.get("decision_type") in APPROVING_TYPES]
             # 新建任务下的层包：签字只对签过的那份内容有效——内容在其后改过，要重签
-            stale = [d for d in signed if new_pkg and d.get("content_sha")
-                     and d.get("content_sha") != interface_hash(env)]
+            stale = [d for d in signed if new_pkg and _decision_stale(d, env)]
             approved = [d for d in signed if d not in stale]
-            if any(d.get("decision_type") == "reject" and d.get("reviewer") not in (None, "", "pending-user")
-                   for d in decs):
+            # 以最新一条有效签署为准：批准之后的驳回，不能因为前面有一条批准就放行
+            signed_all = [(i, d) for i, d in enumerate(decs)
+                          if d.get("reviewer") not in (None, "", "pending-user")
+                          and d.get("decision_type") in (set(APPROVING_TYPES) | {"reject"})]
+            # 同一秒内先批准后驳回时，decided_at 可能相同：用信封里的引用顺序做次序
+            latest = max(signed_all, key=lambda it: (str(it[1].get("decided_at") or ""), it[0]),
+                         default=(0, None))[1]
+            if latest and latest.get("decision_type") == "reject":
+                needs_decision = True
+                warns.append("最新一条有效签署是驳回——相关候选被驳回，通过前必须复核")
+            elif any(d.get("decision_type") == "reject" for _, d in signed_all):
                 warns.append("存在已签署的 reject 决策——相关候选被驳回，通过前必须复核")
             if stale and not approved:
                 needs_decision = True
@@ -845,6 +876,21 @@ class WF:
             if not ok:
                 missing_tests = True
                 warns.append(f"层 {layer} 需要测试：还没有登记在册且通过的测试结果（当前登记了 {len(res_refs)} 条）")
+            # 通过的结果必须属于本包，且运行时记录覆盖本包当前工件（评审 P03、P10）
+            current = _current_artifact_hashes(env)
+            for rid in ok:
+                run = runs.get(results[rid].get("run_ref"), {})
+                if run.get("package_ref") and run["package_ref"] != pkg_id:
+                    blocks.append(f"tests: 测试结果 {rid} 属于 {run['package_ref']}，不是本包"
+                                  "——实测结论不能借用别的包的结果")
+                    continue
+                bound = run.get("artifact_hashes") or {}
+                missing = [aid for aid, h in current.items() if bound.get(aid) != h]
+                if current and (not bound or missing):
+                    blocks.append(
+                        f"tests: 测试结果 {rid} 没有绑定本包当前工件"
+                        + (f"（缺 {len(missing)} 个：{'、'.join(missing[:3])}）" if missing else "（运行记录没有 artifact_hashes）")
+                        + "——换过工件之后旧结果不能继续算数")
 
         # 8. L8 硬件外推门禁（§7.1）
         if layer == "L8":
@@ -883,8 +929,11 @@ class WF:
                 if not (was_archived and not override):
                     e["lifecycle"]["status"] = status_map[verdict]
                 if _is_new_package(e):
-                    # 记下这次核对的是哪份接口卡：之后内容改了，「核对通过」就不再成立
+                    # 记下这次核对的是哪份内容：之后内容改了，「核对通过」就不再成立。
+                    # interface_sha 保留给旧回执与旧待签做兼容判断。
                     e["validation"]["interface_sha"] = interface_hash(e)
+                    e["validation"]["content_sha"] = content_hash(e)
+                    e["validation"]["content_kind"] = CONTENT_HASH_KIND
                 if override:
                     e["lifecycle"].setdefault("invalidation_reasons", []).append(
                         f"{now()} 署名覆盖解除失效：by={override}")
@@ -914,8 +963,10 @@ class WF:
         if target is None:
             raise SystemExit(f"错误：失效目标不存在：{ref}")
 
-        # 找出所有（直接或间接）depends_on 目标的包，逆边传播
+        # 失效传播：depends_on 边、envelope 的上游引用、工件引用三条通道合在一起求不动点。
+        # 三条通道各自求闭包会漏：例如 A ←上游引用— B ←depends_on— C，或层包引用了被作废的工件。
         edges = self.graph()
+        pkg_index = {env["identity"]["package_id"]: env for _, env in self.find_packages()}
         affected, frontier = set(), {ref}
         changed = True
         while changed:
@@ -925,21 +976,17 @@ class WF:
                     affected.add(e["from"])
                     frontier.add(e["from"])
                     changed = True
-        # depends_on 之外的隐式依赖：envelope 里的 parent_package_refs
-        pkg_index = {env["identity"]["package_id"]: env for _, env in self.find_packages()}
-        changed = True
-        while changed:
-            changed = False
             for pid, p in pkg_index.items():
                 if pid in affected:
                     continue
-                for parent in p.get("provenance", {}).get("parent_package_refs", []):
-                    if parent in affected or parent == ref:
-                        affected.add(pid)
-                        changed = True
+                parents = (p.get("provenance") or {}).get("parent_package_refs") or []
+                refs = {a.get("artifact_id") for a in p.get("artifacts") or [] if a.get("artifact_id")}
+                if any(x in frontier for x in parents) or any(x in frontier for x in refs):
+                    affected.add(pid)
+                    frontier.add(pid)
+                    changed = True
 
-        invalidated = sorted({pid for pid in (affected | {ref})
-                              if pid in pkg_index or pid == ref})
+        invalidated = sorted(set(affected) | ({ref} if ref in pkg_index else set()))
         if dry_run:
             return {"ref": ref, "affected": invalidated, "dry_run": True}
 
@@ -1037,7 +1084,7 @@ class WF:
                 _, senv = self.resolve_pkg(scope)
             except SystemExit:
                 senv = None
-            if senv is not None and d["content_sha"] != interface_hash(senv):
+            if senv is not None and _decision_stale(d, senv):
                 raise SystemExit(
                     "错误：待签事项生成后内容已改，旧待签已失效；不能批准旧内容。"
                     "请先点「核对」，平台会按当前内容生成新的待签事项。")
@@ -1050,7 +1097,8 @@ class WF:
         summary = f"{verb}：{decision_headline(d, self.decisions().get)[0]}"[:DECISION_SUMMARY_MAX]
         new = self.add_decision(dtype, rationale, "high", user, summary=summary,
                                 evidence_refs=[dec_id], scope=d.get("scope", ""),
-                                task_id=d.get("task_id", ""), content_sha=d.get("content_sha", ""))
+                                task_id=d.get("task_id", ""), content_sha=d.get("content_sha", ""),
+                                content_kind=d.get("content_kind", ""))
         self.add_edge_safe(new["decision_id"], dec_id, "supersedes",
                            note="驳回" if reject else "批准", agent=user)
         affected = []
@@ -1104,6 +1152,11 @@ class WF:
                 continue
             if sha256_file(target) != rec["content_hash"]:
                 drifted.append(aid)
+                continue
+            orig = Path(rec.get("uri") or "")
+            if rec.get("store_path") and rec.get("uri") and orig.is_file():
+                if sha256_file(orig) != rec["content_hash"] and aid not in drifted:
+                    drifted.append(aid)
         pkg_arts = {}
         for _, env in self.find_packages(domain=domain):
             for a in env.get("artifacts", []):
@@ -2088,11 +2141,61 @@ def interface_hash(env):
                                      default=str).encode("utf-8")).hexdigest()[:16]
 
 
+CONTENT_HASH_KIND = "content-v2"
+_PLATFORM_ARTIFACT_ROLES = {"layer-report", "layer-contract", "layer-delivery-machine"}
+
+
+def content_hash(env):
+    """层包内容指纹：接口卡之外，还包括 payload、契约、设计意图、工件引用与三类测试引用。
+
+    只算接口卡时，改判据 / 契约 / 复现命令不会让签字失效（评审 P02）。
+    排除平台自己写的字段，否则一次核对或生成报告就会让自己过期：
+    validation（核对结论与时间）、lifecycle、provenance.updated_at、decision_refs，
+    以及平台生成的报告 / 契约 / 机器交付工件。
+    """
+    v = env.get("validation") or {}
+    material = {
+        "interface": env.get("interface"),
+        "payload": env.get("payload") or {},
+        "contract_manifest": env.get("contract_manifest") or {},
+        "design_spec": env.get("design_spec") or {},
+        "artifacts": sorted(
+            ({"artifact_id": a.get("artifact_id"), "content_hash": a.get("content_hash"),
+              "artifact_type": a.get("artifact_type"), "role": a.get("role", "")}
+             for a in env.get("artifacts") or []
+             if a.get("role") not in _PLATFORM_ARTIFACT_ROLES),
+            key=lambda x: str(x.get("artifact_id"))),
+        "tests": {k: list(v.get(k) or []) for k in
+                  ("test_definition_refs", "test_run_refs", "test_result_refs")},
+    }
+    return hashlib.sha256(json.dumps(material, ensure_ascii=False, sort_keys=True,
+                                     default=str).encode("utf-8")).hexdigest()[:16]
+
+
+def _current_artifact_hashes(env):
+    """本包当前的工件（排除平台生成的报告/契约/机器交付）→ 哈希。测试运行时绑定它。"""
+    return {a["artifact_id"]: a.get("content_hash", "")
+            for a in env.get("artifacts") or []
+            if a.get("artifact_id") and a.get("role") not in (_PLATFORM_ARTIFACT_ROLES | {"test-run"})}
+
+
+def _decision_stale(d, env):
+    """一条决定是否对当前内容失效。新决定用 content-v2 指纹；旧记录按当时的接口卡指纹判断。"""
+    sha = d.get("content_sha")
+    if not sha:
+        return False
+    if d.get("content_kind") == CONTENT_HASH_KIND:
+        return sha != content_hash(env)
+    return sha != interface_hash(env)
+
+
 def iface_drifted(env):
-    """新建任务下的层包：上次核对时记下了接口卡的指纹（validation.interface_sha）。
-    与现在的指纹不一致 = 核对通过之后内容改过——「核对通过」只对核对过的那份内容成立，改过就要重新核对。
-    旧包没有这个指纹，行为不变。"""
-    sha = (env.get("validation") or {}).get("interface_sha")
+    """上次核对时记下的内容指纹与现在不一致 = 核对通过之后内容改过。
+    新包记 content-v2（接口卡 + payload + 契约 + 工件 + 测试）；旧包只有 interface_sha，行为不变。"""
+    v = env.get("validation") or {}
+    if v.get("content_sha"):
+        return v["content_sha"] != content_hash(env)
+    sha = v.get("interface_sha")
     return bool(sha) and sha != interface_hash(env)
 
 
@@ -2113,7 +2216,7 @@ def ensure_signoff_pending(w, pkg, by=""):
     if layer not in HIGH_HUMAN:
         return None
     decs = w.decisions()
-    cur_sha = interface_hash(env)
+    cur_sha = content_hash(env)
     pending, valid = [], None
     for did in env.get("decision_refs", []):
         d = decs.get(did)
@@ -2125,7 +2228,7 @@ def ensure_signoff_pending(w, pkg, by=""):
             pending.append(d)
             continue
         if d.get("decision_type") in APPROVING_TYPES:
-            if not d.get("content_sha") or d.get("content_sha") == cur_sha:
+            if not d.get("content_sha") or not _decision_stale(d, env):
                 valid = valid or d  # 已有对当前内容的有效签字
     if valid:
         # 有效签字已经覆盖当前内容：把遗留的旧待签移出队列，避免人点一个必然失败的“批准”。
@@ -2134,7 +2237,7 @@ def ensure_signoff_pending(w, pkg, by=""):
                             note="已有当前内容的签字，旧待签作废", agent=by or "平台运行时")
         return None
     fresh = next((d for d in pending
-                  if not d.get("content_sha") or d.get("content_sha") == cur_sha), None)
+                  if not d.get("content_sha") or not _decision_stale(d, env)), None)
     if fresh:
         for d in pending:
             if d is not fresh:
@@ -2154,7 +2257,8 @@ def ensure_signoff_pending(w, pkg, by=""):
         "请先看卡片里的接口卡与核对结果，再批准或驳回。",
         "high", "pending-user", summary=summary, evidence_refs=evidence,
         scope=pkg, agent=by or "平台运行时",
-        task_id=task["task_id"] if task else "", content_sha=cur_sha)
+        task_id=task["task_id"] if task else "", content_sha=cur_sha,
+        content_kind=CONTENT_HASH_KIND)
 
     def _m(e):
         e.setdefault("decision_refs", [])
@@ -2388,6 +2492,8 @@ def interface_errors(w, env):
     if len(gives) > IFACE_GIVES_MAX:
         errs.append(f"interface.gives 最多 {IFACE_GIVES_MAX} 条，现 {len(gives)} 条")
     results, arts = w.results(), w.artifacts()
+    runs = w.runs()
+    pkg_id = env["identity"]["package_id"]
     parents = set(env.get("provenance", {}).get("parent_package_refs", []))
     seen = set()
     for g in gives:
@@ -2404,9 +2510,17 @@ def interface_errors(w, env):
             if not (isinstance(ref, str) and (ref in results or ref in arts)):
                 errs.append(f"结论 {gid} 的证据 {ref} 不在登记册里（只认 RES- 测试结果与 ART- 工件）")
         # 标「实测」的结论必须指向登记在册、且结论为通过的测试结果——否则不算验证
-        if g.get("truth") == "observed" and not any(
-                isinstance(r, str) and r in results and results[r].get("verdict") == "pass" for r in ev):
-            errs.append(f"结论 {gid} 标了实测，但没有指向登记在册且通过的测试结果（RES-…）")
+        if g.get("truth") == "observed":
+            good = [r for r in ev if isinstance(r, str) and r in results and results[r].get("verdict") == "pass"]
+            if not good:
+                errs.append(f"结论 {gid} 标了实测，但没有指向登记在册且通过的测试结果（RES-…）")
+            else:
+                # 实测证据只能来自本包，或本包的直接上游（结论层引用上游测量是合法的）
+                owners = {runs.get(results[r].get("run_ref"), {}).get("package_ref", "") for r in good}
+                bad = {o for o in owners if o and o != pkg_id and o not in parents}
+                if bad:
+                    errs.append(f"结论 {gid} 的实测证据来自无关层包 {'、'.join(sorted(bad))}"
+                                "——只能引用本包或直接上游的结果")
     for t in iface.get("takes") or []:
         if isinstance(t, dict) and t.get("from") not in parents:
             errs.append(f"interface.takes 指向的 {t.get('from')} 不是本包的上游")
@@ -2429,7 +2543,6 @@ def _receipts(w, env):
     decisions, graph = w.decisions(), w.graph()
     superseded_to = {e["to"] for e in graph if e["edge_type"] == "supersedes"}
     acts_on = {e["from"]: e["to"] for e in graph if e["edge_type"] == "supersedes"}
-    cur = interface_hash(env)
     out = []
     for did in env.get("decision_refs", []):
         d = decisions.get(did)
@@ -2441,7 +2554,7 @@ def _receipts(w, env):
                "selected": list(d.get("selected_refs") or []),
                "by": "待人决定" if pending else d.get("reviewer", ""),
                "at": d.get("decided_at", ""), "content_sha": d.get("content_sha", ""),
-               "stale": bool(d.get("content_sha")) and d.get("content_sha") != cur}
+               "stale": _decision_stale(d, env)}
         target = decisions.get(acts_on.get(did, ""))
         if target:
             about = target.get("summary") or decision_headline(target, decisions.get)[0]
@@ -3491,8 +3604,15 @@ def layer_card(w, env, tasks=None, pkg_index=None):
     elif verdict == "pass" and lc == "passed" and drift:
         word, why = "未验证", "接口卡在上次核对之后改过，需要重新核对"
     elif verdict == "pass" and lc == "passed":
-        n_ok = sum(1 for c in checks if c["ok"] is not None)
-        word, why = PASS_WORD, f"{(v.get('gated_at') or '')[:16].replace('T', ' ')} 核对，{n_ok} 项全过"
+        # 状态词按当前事实算：回执里任何一栏是 ✗，就不能显示「核对通过」
+        failed = [c for c in checks if c["ok"] is False]
+        n_ok = sum(1 for c in checks if c["ok"] is True)
+        if failed:
+            word = "未验证"
+            why = (f"上次核对后上游或回执变了：{'、'.join(c['label'] for c in failed)}；"
+                   "需要重新核对")
+        else:
+            word, why = PASS_WORD, f"{(v.get('gated_at') or '')[:16].replace('T', ' ')} 核对，{n_ok} 项全过"
     elif lc == "draft" and not iface.get("gives"):
         word, why = "未开始", "还没有产出"
     elif lc == "draft":
@@ -3702,7 +3822,7 @@ def _rule_L3(w, env):
     cands = p.get("candidates", [])
     if len(cands) < 1:
         errs.append("payload.candidates 至少 1 项")
-    pkg_ids = {e["identity"]["package_id"] for _, e in w.find_packages()}
+    pkg_index = {e["identity"]["package_id"]: e for _, e in w.find_packages()}
     for c in cands:
         for k in ("candidate_id", "expected_mechanism"):
             if not c.get(k):
@@ -3710,8 +3830,15 @@ def _rule_L3(w, env):
         tb = c.get("targets_bottleneck", "")
         if not tb:
             errs.append("candidate 缺 targets_bottleneck——方案必须显式对应已确认瓶颈")
-        elif not tb.startswith("PKG-L2-") and tb not in pkg_ids:
+            continue
+        target = pkg_index.get(tb)
+        if target is None:
             errs.append(f"targets_bottleneck 引用不存在：{tb}")
+        elif target["identity"]["layer_id"] != "L2":
+            errs.append(f"targets_bottleneck 必须指向 L2 归因包，实际是 {target['identity']['layer_id']}：{tb}")
+        elif (target.get("payload") or {}).get("attribution_verdict") == "rejected":
+            errs.append(f"targets_bottleneck 指向的 L2 归因是 rejected（假设被证伪）：{tb}"
+                        "——方案不能建在被证伪的归因上")
     # 对比有效性（lessons/2026-11-13 + 用户指令 2026-11-14）：
     # 1) 判据必须锚定瓶颈特征量（bottleneck_resolution 主判据段）
     # 2) 判据引用的阈值数字必须带保真度基架标注（measurement_frames）
@@ -3853,7 +3980,7 @@ def cmd_next(w, args):
         print(f"      开工简报：wf brief {b['pkg']} --out --by <署名>")
     if st["pending_decisions"]:
         humans = [d for d in st["pending_decisions"]]
-        print(f"\n另有人类批准点 {len(humans)} 条（不阻塞起草，阻塞 pass）：wf approve <DEC-id> --as <署名>")
+        print(f"\n另有人类批准点 {len(humans)} 条（不阻塞起草，阻塞 pass）：wf approve <DEC-id> --as <署名> --note <核对了什么>")
 
     # 任务级提示：待批的章程 / 开迭代，以及到了 L8 还没做 Mission Review 的迭代
     pending = {d["decision_id"] for d in w.pending_decisions()}
@@ -3870,12 +3997,12 @@ def cmd_next(w, args):
             continue      # 已封板 / 已终止的任务没有待办；按迭代查看时也不该再催 Mission Review
         cid = task.get("charter_decision_id")
         if cid in pending:
-            tips.append(f"{task['task_id']} 的章程待批：wf approve {cid} --as <署名>")
+            tips.append(f"{task['task_id']} 的章程待批：wf approve {cid} --as <署名> --note <核对了什么>")
         if it is None:
             continue
         eid = it.get("entry_decision_id")
         if eid in pending:
-            tips.append(f"{task['task_id']} {it.get('label')} 的开迭代决策待批：wf approve {eid} --as <署名>")
+            tips.append(f"{task['task_id']} {it.get('label')} 的开迭代决策待批：wf approve {eid} --as <署名> --note <核对了什么>")
         l8 = [e for _, e in w.find_packages()
               if e["identity"]["layer_id"] == "L8"
               and (w.iteration_of(e, tasks_all)[1] or {}).get("iteration_id") == it.get("iteration_id")]
@@ -4225,7 +4352,7 @@ def cmd_decide(w, args):
                          constraints=args.constraint, evidence_refs=args.evidence,
                          scope=args.scope, agent=args.agent, summary=summary,
                          task_id=task["task_id"] if task else "",
-                         content_sha=interface_hash(env))
+                         content_sha=content_hash(env), content_kind=CONTENT_HASH_KIND)
     pkg_id = env["identity"]["package_id"]
 
     def _mutate(e):
@@ -4267,7 +4394,8 @@ def cmd_test_register(w, args):
                    "environment_hash": args.env_hash or "unspecified",
                    "started_at": now(), "executor": args.agent,
                    "raw_result_artifact": art["artifact_id"],
-                   "package_ref": pkg_id})
+                   "package_ref": pkg_id,
+                   "artifact_hashes": _current_artifact_hashes(env)})
         w.add_edge_safe(run_id, tid, "derived_from", agent=args.agent)
         res_id = f"RES-{datetime.now().strftime('%Y%m%d')}-{uuid.uuid4().hex[:4]}"
         w.add_result({"result_id": res_id, "run_ref": run_id, "verdict": args.verdict,
@@ -4314,7 +4442,8 @@ def _gate_override(w, args):
     pkg_id = env["identity"]["package_id"]
     agent = getattr(args, "agent", "") or signer
     rec = w.add_decision("override", reason, "high", signer, evidence_refs=[pkg_id],
-                         scope="lifecycle-override", agent=agent, content_sha=interface_hash(env))
+                         scope="lifecycle-override", agent=agent,
+                         content_sha=content_hash(env), content_kind=CONTENT_HASH_KIND)
     _link_decision(w, pkg_id, env_path, rec, agent=agent)
     print(f"{rec['decision_id']} override 已由 {signer} 签署并挂到 {pkg_id}")
     verdict, _ = w.gate(args.pkg, override=signer)
@@ -4723,7 +4852,7 @@ def cmd_walk(w, args):
             print(f"  ⚠ {c}")
     if st["pending_decisions"]:
         print(f"\n待批决策 {len(st['pending_decisions'])} 条——批准任一条：")
-        print(f"  wf approve {st['pending_decisions'][0]} --as <你的署名>")
+        print(f"  wf approve {st['pending_decisions'][0]} --as <你的署名> --note <核对了什么>")
     return st
 
 
@@ -5909,7 +6038,7 @@ def cmd_task_new(w, args):
     if signer:
         print(f"  章程决策：{rec['decision_id']}（已签：{signer}）")
     else:
-        print(f"  章程决策：{rec['decision_id']}（待批：wf approve {rec['decision_id']} --as <署名>）")
+        print(f"  章程决策：{rec['decision_id']}（待批：wf approve {rec['decision_id']} --as <署名> --note <核对了什么>）")
     if created:
         print(f"  已生成迭代 1 的 {len(created)} 个层包；下一步：wf next --iteration {task['iterations'][0]['iteration_id']}")
     elif not layered:
@@ -6114,7 +6243,7 @@ def cmd_iter_new(w, args):
             tag=f"{slug}-i{seq}", agent=args.agent)
     print(f"已开 {it['iteration_id']}（{status}）：{reason}")
     print(f"  开迭代决策：{rec['decision_id']}" + (f"（已签：{signer}）" if signer
-                                                else f"（待批：wf approve {rec['decision_id']} --as <署名>）"))
+                                                else f"（待批：wf approve {rec['decision_id']} --as <署名> --note <核对了什么>）"))
     if created:
         print(f"  已生成 {len(created)} 个层包；下一步：wf next --iteration {it['iteration_id']}")
     return it
@@ -6419,7 +6548,7 @@ def cmd_review(w, args):
             flat.extend(x for x in str(item).split(","))
         if flat:
             print("  证据：" + "、".join(Path(x.strip()).name for x in flat[:6]))
-        print(f"  批准：wf approve {d['decision_id']} --as <署名>")
+        print(f"  批准：wf approve {d['decision_id']} --as <署名> --note <核对了什么>")
         print(f"  驳回：wf reject  {d['decision_id']} --as <署名> --reason \"…\"")
 
 

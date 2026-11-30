@@ -641,7 +641,7 @@ def _h_propose(w, wfmod, p):
         agent=_agent(p),
         summary=summary,
         task_id=task["task_id"] if task else "",
-        content_sha=wfmod.interface_hash(env),
+        content_sha=wfmod.content_hash(env), content_kind=wfmod.CONTENT_HASH_KIND,
     )
 
     def _mutate(e):
@@ -713,12 +713,10 @@ def _has_stale_signoff(w, wfmod, ref):
         _, env = _pkg_by_id(w, ref)
     except SystemExit:
         return False
-    cur = wfmod.interface_hash(env)
     decs = w.decisions()
     for did in env.get("decision_refs", []):
         d = decs.get(did)
-        if (d and d.get("reviewer") == "pending-user" and d.get("content_sha")
-                and d["content_sha"] != cur):
+        if d and d.get("reviewer") == "pending-user" and d.get("content_sha") and wfmod._decision_stale(d, env):
             return True
     return False
 

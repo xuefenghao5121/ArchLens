@@ -35,3 +35,16 @@
 .ended { margin-top: 12px; }
 .ended summary { cursor: pointer; color: var(--muted); font-size: 13px; user-select: none; padding: 6px 0; }
 .ended .tlist { margin-top: 8px; opacity: .85; }
+
+/* 研究总览里的 benchmark 摘要：不再占左侧导航，入口收在总览里 */
+.bm-sum { display: flex; flex-direction: column; gap: 2px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; }
+.bm-sum-row { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; padding: 4px 0; border-bottom: 1px solid var(--line); color: var(--text); text-decoration: none; }
+.bm-sum-row:last-child { border-bottom: none; }
+.bm-sum-row:hover .mono { color: var(--accent); }
+.bm-form { font-size: 11px; line-height: 16px; padding: 0 6px; border-radius: 8px; border: 1px solid var(--line); color: var(--muted); }
+.bm-form.workload { color: #60a5fa; border-color: #60a5fa; }
+.bm-form.rtl_issue { color: #fbbf24; border-color: #fbbf24; }
+.bm-form.spec_to_rtl { color: #a78bfa; border-color: #a78bfa; }
+.bm-form.design_unit { color: #34d399; border-color: #34d399; }
+.bm-form.undeclared { color: var(--danger); border-color: var(--danger); }
+.bm-sum .warn { color: var(--warning); }

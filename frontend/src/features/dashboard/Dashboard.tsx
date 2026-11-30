@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../../api/client'
-import type { ArchivedTask, LayerPackageView, TaskView } from '../../types'
+import type { ArchivedTask, BenchmarkInfo, LayerPackageView, TaskView } from '../../types'
 import { STATE_META, TASK_STATUS_META } from '../../status'
 import { actionError, useAction } from '../shared/useAction'
 import { ActionNotice, EmptyState, PageErr, PageLoad } from '../shared/ui'
@@ -93,6 +93,7 @@ export default function Dashboard() {
   const [modalError, setModalError] = useState('')
   const [msg, setMsg] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null)
   const { data: archivedData } = useQuery({ queryKey: ['archived-tasks'], queryFn: api.archivedTasks })
+  const { data: benchmarks = [] } = useQuery({ queryKey: ['benchmarks'], queryFn: api.benchmarks })
   const archived = archivedData?.tasks ?? []
 
   if (work.isLoading) return <PageLoad />
@@ -174,6 +175,28 @@ export default function Dashboard() {
             </Link>
           )
         })}
+      </section>
+
+      <section>
+        <div className="block-title" style={{ margin: '18px 0 10px' }}>
+          <strong>Benchmark</strong>
+          <span className="note">新建任务时从这里选；形态、可见输入与判分材料在详情里</span>
+          <Link className="tf-link" style={{ marginLeft: 'auto' }} to="/benchmarks">查看全部 →</Link>
+        </div>
+        {benchmarks.length === 0
+          ? <div className="muted small">还没有 benchmark。新建任务时可以导入。</div>
+          : <div className="bm-sum">
+            {benchmarks.map((b: BenchmarkInfo) => (
+              <Link key={b.name} className="bm-sum-row" to="/benchmarks">
+                <span className="mono">{b.name}</span>
+                <span className={'bm-form ' + b.form}>{b.form === 'undeclared' ? '未声明形态' : formLabel(b.form)}</span>
+                {b.language && <span className="muted small">{langLabel(b.language)}</span>}
+                {!!b.cases_count && <span className="muted small">案例 {b.cases_count}</span>}
+                {!!b.exposed_count && <span className="muted small">已看过 {b.exposed_count}</span>}
+                {b.form === 'undeclared' && <span className="warn small">缺描述文件</span>}
+              </Link>
+            ))}
+          </div>}
       </section>
 
       <section>
@@ -306,3 +329,9 @@ export default function Dashboard() {
     </div>
   )
 }
+
+const formLabel = (f: string) => ({ workload: '负载', rtl_issue: '修缺陷', spec_to_rtl: '看规格写 RTL',
+  design_unit: '设计单元', undeclared: '未声明形态' } as Record<string, string>)[f] ?? f
+
+const langLabel = (l: string) => ({ asm: '汇编', c: 'C', cpp: 'C++', systemverilog: 'SystemVerilog',
+  verilog: 'Verilog', pycircuit: 'pyCircuit', text: '自然语言规格' } as Record<string, string>)[l] ?? l

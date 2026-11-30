@@ -445,8 +445,12 @@ def run(ctx: Ctx):
         pend = any(r["pending"] for r in c["receipts"])
         if w_ not in STATE_WORDS:
             bad.append((p["package_id"], "非法状态词"))
-        if (w_ == "核对通过") != (p["lifecycle"] == "passed" and p["gate_verdict"] == "pass" and not pend):
+        # 核对通过 = 上次核对 pass，且当前回执里没有任何一栏变红（P05：上游之后变了就回到未验证）
+        if w_ == "核对通过" and not (p["lifecycle"] == "passed" and p["gate_verdict"] == "pass" and not pend):
             bad.append((p["package_id"], w_))
+        if w_ == "未验证" and not (p["lifecycle"] == "passed" and p["gate_verdict"] == "pass"
+                                   and any(ch["ok"] is False for ch in c["checks"])):
+            bad.append((p["package_id"], "未验证但核对回执没有红项"))
         if pend and w_ != "待人决定":
             bad.append((p["package_id"], "有待批事项却不是待人决定"))
         if p["invalidated"] and w_ != "已作废":
@@ -455,8 +459,13 @@ def run(ctx: Ctx):
             bad.append((p["package_id"], "卡片缺核对回执 / 接口卡 / 层说明"))
     ctx.check("30 个包：状态词与 核对结论 / 待人决定 / 作废 一致，卡片字段齐全", not bad, str(bad)[:300])
     dist = collections.Counter(p["state"] for p in allp)
-    ctx.check("状态分布 19 核对通过 / 7 待人决定 / 3 未开始 / 1 进行中",
-              dist == {"核对通过": 19, "待人决定": 7, "未开始": 3, "进行中": 1}, str(dist))
+    ctx.check("状态分布 17 核对通过 / 2 未验证 / 7 待人决定 / 3 未开始 / 1 进行中（旧链里两个下游的上游仍是待人决定）",
+              dist == {"核对通过": 17, "未验证": 2, "待人决定": 7, "未开始": 3, "进行中": 1}, str(dist))
+    ctx.check("上游待人决定时，下游不再显示核对通过（P05）",
+              all(pkg_of(s, pid)["state"] == "未验证"
+                  for pid in ("PKG-L5-cvfpu-cast-overflow-rtl", "PKG-L7-cvfpu-cast-overflow-experiment")),
+              str([(pid, pkg_of(s, pid)["state"]) for pid in
+                   ("PKG-L5-cvfpu-cast-overflow-rtl", "PKG-L7-cvfpu-cast-overflow-experiment")]))
     l8c = pkg_of(s, "PKG-L8-cvfpu-cast-overflow-conclusion")["card"]
     ctx.check("签了字但没重新核对：进行中——已有人签字，还没重新核对（不再说「等人签字」）",
               l8c["state"]["word"] == "进行中" and l8c["state"]["why"] == "已有人签字，还没重新核对"
@@ -505,10 +514,13 @@ def run(ctx: Ctx):
     ctx.check("同一条决策再批一次 → 被拒", not j.get("ok"))
 
     print("R5 验证不再复活已失效包；恢复须署名覆盖")
+    before_revise = dict(ctx.statuses())
     st, j = ctx.post({"action": "revise", "pkg": L1S, "reason": "预览", "dry_run": True})
     ctx.check("revise 预览只算不写",
               j.get("ok") and j["result"].get("dry_run") and len(j["result"]["affected"]) == 19
-              and ctx.statuses()["passed"] == 19, f"affected={len((j.get('result') or {}).get('affected', []))}")
+              and dict(ctx.statuses()) == before_revise,
+              f"affected={len((j.get('result') or {}).get('affected', []))} "
+              f"before={before_revise} after={dict(ctx.statuses())}")
     st, j = ctx.post({"action": "revise", "pkg": L1S, "reason": "基线数据被替换", "agent": "tester"})
     ctx.check("revise 实际执行：19 包失效", j.get("ok") and ctx.statuses()["invalidated"] == 19)
     st, j = ctx.post({"action": "validate", "pkg": L1S})

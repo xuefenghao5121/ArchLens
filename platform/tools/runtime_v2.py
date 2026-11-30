@@ -58,6 +58,14 @@ ARTIFACT_ROOTS = {
     "L8": ("designs/", "domains/"),
 }
 
+# 层 agent 的命令护栏：签名/作废类命令、判分材料的读取与拷贝。这是防误操作的护栏，
+# 不是硬隔离——真正的隔离要让命令在没有 store 写权限、看不到判分材料的环境里执行（评审 P13/P14）。
+_AGENT_SIGN_CMD = re.compile(
+    r"(?:^|[;&|]\s*|\s)(?:env\s+[^;&|]*\s+)?(?:python3?\s+)?[\w./-]*wf\.py\s+"
+    r"(?:approve|reject|decide|invalidate|gate\s+--override)\b", re.I)
+_AGENT_GRADING_PATH = re.compile(
+    r"(?:^|[\s'\"=])(?:[\w./-]*/)?missions/[^\s'\";&|]*(?:golden|RESULT|case\.json|patch)",
+    re.I)
 DENY_COMMAND = re.compile(
     r"(^|\s)(sudo|mkfs|shutdown|reboot)\b"
     r"|rm\s+-[a-z]*r[a-z]*f[a-z]*\s+/"
@@ -563,6 +571,10 @@ def _tool_run_command(job, args, w):
         return {"error": "command 为空"}
     if DENY_COMMAND.search(cmd):
         return {"error": "命令被策略拒绝（签名/作废/平台配置/危险删除类操作不允许）"}
+    if _AGENT_SIGN_CMD.search(cmd):
+        return {"error": "层 agent 不能替人签字：签名/作废/覆盖类命令不允许"}
+    if _AGENT_GRADING_PATH.search(cmd):
+        return {"error": "命令被策略拒绝：判分材料（golden / RESULT / case.json / patch）对 agent 不可见"}
     env = dict(os.environ)
     env["WF_ROOT"] = str(w.root)
     env["WF_ACTOR"] = f"layer:{layer}"
@@ -655,12 +667,14 @@ def _tool_test_register(job, args, w):
                              "content_hash": art.get("content_hash", ""),
                              "uri": art.get("relpath", ""), "role": "test-run"})
         w.update_envelope(env_path, _attach_run, agent=job.get("agent", ""))
+        _, env_now = w.resolve_pkg(job["package_id"])
         run_id = f"RUN-{time.strftime('%Y%m%d')}-{uuid.uuid4().hex[:4]}"
         w.add_run({"run_id": run_id, "test_ref": td["test_id"], "run_status": "completed",
                    "environment_hash": str(args.get("environment_hash") or "unspecified"),
                    "started_at": wf.now(), "executor": job.get("agent", ""),
                    "raw_result_artifact": art["artifact_id"],
-                   "package_ref": job["package_id"]})
+                   "package_ref": job["package_id"],
+                   "artifact_hashes": wf._current_artifact_hashes(env_now)})
         w.add_edge_safe(run_id, td["test_id"], "derived_from", agent=job.get("agent", ""))
         result_id = f"RES-{time.strftime('%Y%m%d')}-{uuid.uuid4().hex[:4]}"
         w.add_result({"result_id": result_id, "run_ref": run_id,
