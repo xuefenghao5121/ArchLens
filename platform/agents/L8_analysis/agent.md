@@ -31,7 +31,7 @@ must_not: ["不把模型内部因果写成硬件因果：无校准证据不得 h
 ## 完成标准
 - 交付项：结论（带模型 / 硬件证据状态）、适用范围
 - 高权重层：完成后提请人签字
-- 需要登记在册且通过的测试结果
+- 结论层不要求本层新测试：实测结论必须引用本层或直接上游的登记 RES；不要重新登记上游结果冒充本层测试
 - 核对规则的逐项要求：
   - payload.conclusions ≥ 1（含 statement）
   - 每条结论有 model_causal_status 与 hardware_evidence_status

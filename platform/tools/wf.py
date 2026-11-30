@@ -73,7 +73,7 @@ LAYER_NAME = {
 # 设计文档 §4.2 人类权重：高权重层禁止无记录自动通过
 HIGH_HUMAN = {"L1", "L2", "L3", "L4", "L6", "L8"}
 # 这些层必须挂接至少一条 verdict=pass 的测试结果才能 gate 通过
-REQUIRES_TEST_EVIDENCE = {"L2", "L5", "L6", "L7", "L8"}
+REQUIRES_TEST_EVIDENCE = {"L2", "L5", "L6", "L7"}  # L8 是结论层：不要求本层新测试，但实测结论要引用本层或直接上游的 RES
 EDGE_TYPES = ["derived_from", "generated_from", "validated_by", "decided_by",
               "depends_on", "invalidated_by", "contradicted_by", "supersedes"]
 BAD_LIFECYCLE = {"invalidated", "superseded"}
@@ -2120,7 +2120,7 @@ LAYER_GUIDE = {
     "L8": {"name": "结论", "question": "结论是什么、边界在哪",
            "role": "integration", "skills": ["flow-layer-discipline"],
            "consumes": "L7 的测量与裁决", "produces": "结论与适用边界",
-           "human": True, "needs_test": True,
+           "human": True, "needs_test": False,
            "deliverables": [
                ("结论（带模型 / 硬件证据状态）",
                 lambda e: _all_keys(e["payload"].get("conclusions"), ("statement",))),
@@ -3344,7 +3344,7 @@ def _generic_layer_report_markdown(w, env):
             lines.append(f"- 测试 {t.get('id')} {t.get('title')}：{t.get('verdict')}")
             lines.append(f"  - {comparison_text(t)}")
     else:
-        lines.append("- 本层不要求登记测试。" if layer != "L5" and layer != "L6" and layer != "L7" and layer != "L8" else "- 还没有登记测试。")
+        lines.append("- 本层不要求登记测试。" if layer not in ("L5", "L6", "L7") else "- 还没有登记测试。")
     for a in env.get("artifacts") or []:
         if a.get("role") in ("layer-report", "layer-delivery-machine"):
             continue
@@ -3955,7 +3955,8 @@ LAYER_RULE_DOC = {
     "L6": ["simobject_mappings 每项 simobject+rtl_module+tick_rules", ">=1 条 pass 测试"],
     "L7": ["entry_refs/scripts >=1", "environment 非空", "reproduce_command 逐字可跑", ">=1 条 pass 测试"],
     "L8": ["conclusions 每项带 model_causal_status + hardware_evidence_status",
-           "validity_scope 非空", "无校准证据禁 hardware_supported", ">=1 条 pass 测试 + 决策"],
+           "validity_scope 非空", "无校准证据禁 hardware_supported",
+           "实测结论引用本层或直接上游的 pass RES", "决策（人签字）"],
 }
 
 

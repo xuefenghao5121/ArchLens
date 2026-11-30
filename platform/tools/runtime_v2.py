@@ -914,7 +914,7 @@ LAYER_HINTS = {
     "L6": "把 RTL 映射成仿真对象与事件；写 simobject_mappings；跑协议/背压/复位/顺序测试并登记 pass 测试。",
     "L7": "造可复现实验包：entry_refs/scripts、environment、逐字可跑的 reproduce_command；跑测量并登记 pass 测试。"
           "上游（L3）定的判据要逐条对应到测试，编号沿用上游的；不测的写进 payload.waived_criteria 并给理由。",
-    "L8": "把测量收成结论：model_causal_status、hardware_evidence_status、comparisons.frame、validity_scope；登记 pass 测试。",
+    "L8": "把测量收成结论：model_causal_status、hardware_evidence_status、comparisons.frame、validity_scope。结论层不要求本层新测试；实测结论必须引用本层或直接上游的登记 RES，不要重新登记上游结果冒充本层测试。",
 }
 
 

@@ -33,6 +33,16 @@
 - P02/C02 原来把 `targets_bottleneck` 指向一个只借名字、并不存在的 L2。P06/P07 修好之后这个夹具会先被 L3 规则拦下，测不到 P02。现在先建一个真实、已核对通过的 L2。
 - `add_test` 增加 `bound=True`，模拟引擎自己的登记路径（写入 `artifact_hashes`），否则 P03/P10 会因“没有绑定”而不是因为真实规则翻转。
 
+## 追加：L8 不再要求本层新测试（2026-11-30）
+
+CVDP LFSR 这轮暴露了结论层的重复登记：L8 把上游 L5 的运行结果重新注册成自己的 `RES-6e96`，
+`artifact_hashes={}`、`environment_hash=unspecified`，不是新测量。处理：
+
+- `REQUIRES_TEST_EVIDENCE` 去掉 L8；`LAYER_GUIDE["L8"].needs_test=False`。
+- L8 的实测结论仍必须引用本层或直接上游的登记 RES（`interface_errors` 已检查）。
+- L8 agent 的 hint/agent.md 改为“不要求本层新测试；不要重新登记上游结果冒充本层测试”。
+- 旧 L8 包里已有的重复 RES 保留作历史；新 L8 任务不会再被要求造一条。
+
 ## 仍未做
 
 - **P01 / R3**：平台执行测试并写 verdict。这是下一步，也是 `platform/benchmarks/README.md` 里“平台侧判分”的那一步。
