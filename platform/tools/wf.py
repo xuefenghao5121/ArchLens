@@ -4286,6 +4286,10 @@ def redo_layer(w, pkg, by=""):
         e["provenance"]["redo_of"] = pkg
         e["identity"]["component_id"] = old["identity"].get("component_id")
         e["identity"]["component_alias"] = old["identity"].get("component_alias")
+        # 重做包仍走同一条模板，模板要求的额外字段不能丢
+        req = (old.get("payload") or {}).get("_template_required")
+        if req:
+            e.setdefault("payload", {})["_template_required"] = list(req)
     w.update_envelope(new_path, _new, agent=by)
 
     def _old(e):
