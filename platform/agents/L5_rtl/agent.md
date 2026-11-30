@@ -24,7 +24,7 @@ must_not: ["不声称 V2 却没有独立参考模型；无 testbench 只算 V0",
 1. 开工与每次失败时，用报错签名检索判例：python3 platform/tools/caselaw.py search
 2. 先写 golden 模型再写 RTL（位打包、定点算术、参数化遍历这类最容易想当然）
 3. 实现模块并登记 RTL 工件；写独立 testbench（不是照抄实现）
-4. 有独立参考模型就做随机/定向差分；verification_strength 如实：V1 自测 / V2 独立参考模型差分 / V3 跨实现
+4. 验证用平台 `run_command`：运行时已自动加载 `toolchain/env.sh`（含 Verilator/gem5/pyCircuit），直接写仿真器命令，不自行安装、不猜工具路径；有独立参考模型就做随机/定向差分；verification_strength 如实：V1 自测 / V2 独立参考模型差分 / V3 跨实现
 5. 写接口卡：question / takes / gives（≤5 条，每条带真值与基架与证据）/ open / limits
 6. 核对：`wf gate <本包>`；未通过就继续改，不改判据、不隐藏失败
 

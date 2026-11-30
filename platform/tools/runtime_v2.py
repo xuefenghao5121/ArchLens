@@ -15,6 +15,7 @@ import fnmatch
 import json
 import os
 import re
+import shlex
 import sqlite3
 import subprocess
 import time
@@ -174,7 +175,7 @@ def _tool_schemas(layer):
                 "path": {"type": "string"}, "content": {"type": "string"}}}}})
     if spec.get("commands"):
         schemas.append({"type": "function", "function": {
-            "name": "run_command", "description": "运行本层的构建/仿真/测试命令（受控，不是通用 bash；拒绝签名、作废、平台配置写入）。",
+            "name": "run_command", "description": "运行本层的构建/仿真/测试命令（受控，不是通用 bash；拒绝签名、作废、平台配置写入）。运行时已自动加载仓库 toolchain/env.sh（含 Verilator/gem5/pyCircuit），直接写 verilator / gem5 等命令，不要自行安装或猜工具路径。",
             "parameters": {"type": "object", "required": ["command"], "properties": {
                 "command": {"type": "string"}, "timeout_s": {"type": "integer"}}}}})
     if "contract" in spec.get("extra", ()):
@@ -578,9 +579,15 @@ def _tool_run_command(job, args, w):
     env = dict(os.environ)
     env["WF_ROOT"] = str(w.root)
     env["WF_ACTOR"] = f"layer:{layer}"
+    # 工具链是平台能力，不是每个 agent 每次要记的命令前缀：运行时先加载仓库的 toolchain/env.sh。
+    # 没有这个文件的沙箱保持原行为。用 bash 执行，因为 env.sh 里用了 source。
+    toolchain = w.root / "toolchain" / "env.sh"
+    run_cmd = cmd
+    if toolchain.is_file():
+        run_cmd = f"bash -lc {shlex.quote(f'source {shlex.quote(str(toolchain))}; {cmd}')}"
     timeout = max(10, min(int(args.get("timeout_s") or 180), 600))
     try:
-        p = subprocess.run(cmd, shell=True, cwd=str(w.root), env=env, text=True,
+        p = subprocess.run(run_cmd, shell=True, cwd=str(w.root), env=env, text=True,
                            capture_output=True, timeout=timeout)
         out = p.stdout or ""
         err = p.stderr or ""
