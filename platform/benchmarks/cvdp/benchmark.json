@@ -135,6 +135,7 @@
     "kind": "hidden_tests",
     "spec": "隐藏的 cocotb + Verilator 测试全部通过。官方协议：模型不能看到测试 harness",
     "executor": "platform",
+    "runner": "benchmarks/cvdp-data/cvdp_runner.py",
     "evidence": "benchmarks/cvdp-data/cvdp_runner.py；平台在 L5 收工后自动执行 run-agentic，agent 工具面不暴露"
   },
   "frames": [

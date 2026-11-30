@@ -34,8 +34,8 @@ python3 platform/tools/wf.py bench-build-cases --family cvdp \
 python3 platform/tools/wf.py bench-import --descriptor platform/benchmarks/cvdp/benchmark.json --agent <署名>
 ```
 
-**边界**：这一版登记、展示，并对 CVDP L5 做平台侧判分（`oracle.executor=platform`：
-agent 收工后平台跑隐藏 harness，结果登记为 `source=platform-benchmark`，最终 gate
-要求它存在且 pass）。通用 benchmark 的“平台执行任意登记测试”（P01）尚未实现；
-输入隔离仍未做，判分材料目前 agent 仍可读取。没有描述文件的旧式导入仍可用，
-登记为「未声明形态」。
+**边界**：这一版登记、展示，并对 CVDP L5 做平台侧判分（`oracle.executor=platform` +
+`oracle.runner` 指向判分脚本：agent 收工后平台跑隐藏 harness，结果登记为
+`source=platform-benchmark`，最终 gate 要求它存在且 pass）。通用 benchmark 的
+“平台执行任意登记测试”（P01）尚未实现；输入隔离仍未做，判分材料目前 agent 仍可读取。
+没有描述文件的旧式导入仍可用，登记为「未声明形态」。

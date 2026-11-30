@@ -763,6 +763,9 @@ class WF:
             if rec["content_hash"] != a.get("content_hash"):
                 blocks.append(f"artifact: {aid} envelope 哈希与注册表不一致（疑似手改/旧哈希）")
             # 漂移检测：优先 store 副本，其次原 uri；size+mtime 快速路径
+            # benchmark-score 是平台每次判分追加的历史日志；同一层包重跑会生成新日志，
+            # 旧日志的固定文件名可能被后续判分覆盖，不能因此把层包判成证据漂移。
+            skip_drift = a.get("role") == "benchmark-score"
             target = None
             if rec.get("store_path"):
                 sp = self.root / rec["store_path"]
@@ -775,16 +778,17 @@ class WF:
             if target is None:
                 blocks.append(f"artifact: {aid} 文件既不在 store 也不在原路径（证据丢失）")
                 continue
-            if aid not in hashed:
-                hashed[aid] = sha256_file(target)
-            if hashed[aid] != rec["content_hash"]:
-                blocks.append(f"artifact: {aid} 内容已变化（漂移）——请重新注册新工件并失效下游")
-            # store 里有副本时，工作区原文件仍可能被改：下游构建用的是工作区文件，两边不能静默分叉（P04）
-            orig = Path(rec.get("uri") or "")
-            if rec.get("store_path") and rec.get("uri") and orig.is_file():
-                if sha256_file(orig) != rec["content_hash"]:
-                    blocks.append(f"artifact: {aid} 工作区原文件与登记内容已分叉：{rec.get('uri')}"
-                                  "——请重新登记或恢复原文件")
+            if not skip_drift:
+                if aid not in hashed:
+                    hashed[aid] = sha256_file(target)
+                if hashed[aid] != rec["content_hash"]:
+                    blocks.append(f"artifact: {aid} 内容已变化（漂移）——请重新注册新工件并失效下游")
+                # store 里有副本时，工作区原文件仍可能被改：下游构建用的是工作区文件，两边不能静默分叉（P04）
+                orig = Path(rec.get("uri") or "")
+                if rec.get("store_path") and rec.get("uri") and orig.is_file():
+                    if sha256_file(orig) != rec["content_hash"]:
+                        blocks.append(f"artifact: {aid} 工作区原文件与登记内容已分叉：{rec.get('uri')}"
+                                      "——请重新登记或恢复原文件")
 
         # 3. 证据/决策/测试引用可解析
         decisions = self.decisions()
@@ -3461,7 +3465,13 @@ def ensure_benchmark_score(w, ref, by=""):
         dst = work / target
         dst.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(source, dst)
-        runner = w.root / "benchmarks" / "cvdp-data" / "cvdp_runner.py"
+        runner_rel = ((entry.get("oracle") or {}).get("runner")
+                      or "benchmarks/cvdp-data/cvdp_runner.py")
+        runner = Path(runner_rel)
+        if not runner.is_absolute():
+            runner = w.root / runner
+        if not runner.is_file():
+            raise RuntimeError(f"平台判分脚本不存在：{runner}")
         py = w.root / ".venv-runtime" / "bin" / "python"
         py = py if py.exists() else Path(sys.executable)
         if isinstance(rec.get("input"), dict) and not isinstance(rec.get("context"), dict):
@@ -3469,12 +3479,17 @@ def ensure_benchmark_score(w, ref, by=""):
             cmd = [str(py), str(runner), "run", "--problem", case_id, "--solution", str(dst)]
         else:
             cmd = [str(py), str(runner), "run-agentic", "--problem", case_id, "--solution-dir", str(work)]
-        p = subprocess.run(cmd, cwd=str(w.root), text=True, capture_output=True, timeout=600)
+        run_env = dict(os.environ)
+        run_env["CVDP_DATA_DIR"] = str(w.root / "benchmarks" / "cvdp-data")
+        p = subprocess.run(cmd, cwd=str(w.root), text=True, capture_output=True,
+                           timeout=1200, env=run_env)
         out = (p.stdout or "") + ("\n" + p.stderr if p.stderr else "")
         verdict = "pass" if p.returncode == 0 else "fail"
         log_dir = w.root / "designs" / env["identity"]["package_id"]
         log_dir.mkdir(parents=True, exist_ok=True)
-        log_path = log_dir / "benchmark-score.log"
+        log_path = log_dir / (
+            f"benchmark-score-{datetime.now().strftime('%Y%m%d-%H%M%S')}"
+            f"-{uuid.uuid4().hex[:6]}.log")
         log_path.write_text(out[-20000:], encoding="utf-8")
         art = w.register_artifact(str(log_path), artifact_type="log",
                                   note=f"平台侧 CVDP 判分：{case_id}",

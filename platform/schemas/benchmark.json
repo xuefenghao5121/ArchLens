@@ -94,6 +94,7 @@
         "kind": {"type": "string", "enum": ["exit_code", "checksum", "equivalence", "hidden_tests", "formal"]},
         "spec": {"type": "string", "minLength": 1},
         "executor": {"type": "string", "enum": ["agent", "platform", "unspecified"]},
+        "runner": {"type": "string", "description": "executor=platform 时平台调用的判分脚本，相对仓库根"},
         "discrimination": {
           "type": "string",
           "enum": ["proven", "weak", "limited", "unknown", "none"],
