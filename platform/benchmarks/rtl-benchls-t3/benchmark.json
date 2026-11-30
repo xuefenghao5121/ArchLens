@@ -1,0 +1,53 @@
+{
+  "schema_version": "1.0",
+  "name": "rtl-benchls-t3",
+  "title": "RTL-BenchLS Task 3：照着 issue 修仓库里的 RTL 缺陷",
+  "summary": "每例是一个真实合并过的 GitHub PR：issue 报告、base_commit 处有缺陷的 SystemVerilog、head_commit 处的修复。参考答案只用于判分。",
+  "form": "rtl_issue",
+  "language": "systemverilog",
+  "provenance": {
+    "dataset": "RTL-BenchLS Task 3（Repository-Issue Reasoning）",
+    "version": "上游 hkust-zhiyao/RTL-BenchLS，108 例；本地落地 51 例（抽样 seed 20261117，另含 pilot）",
+    "url": "https://github.com/hkust-zhiyao/RTL-BenchLS",
+    "license": "见 benchmarks/rtl-benchls/LICENSE",
+    "reference": "missions/l5calibration/README.md、tracking_108.json、CALIBRATION-REPORT.md"
+  },
+  "root": "missions/l5calibration/cases",
+  "inputs": [
+    {"path": "*/issue.txt", "role": "issue", "note": "issue 标题与正文（来自上游 issue_info）"},
+    {"path": "*/meta.txt", "role": "context", "note": "仓库、PR/issue 链接、涉及的文件、base_commit"},
+    {"path": "*/base*", "role": "source", "language": "systemverilog", "note": "base_commit 处有缺陷的文件"}
+  ],
+  "hidden": [
+    {"path": "*/golden*", "role": "reference", "note": "head_commit 处的修复版：参考答案"},
+    {"path": "*/case.json", "role": "patch", "note": "含参考补丁与 PR 正文"},
+    {"path": "*/candidate*", "role": "prior_solution", "note": "平台自己的历史作答，不属于 benchmark 内容"},
+    {"path": "*/drive*", "role": "scoring", "note": "判分侧的定向激励（由 issue 里的复现向量改写）"},
+    {"path": "*/RESULT*", "role": "scoring", "note": "三步判分记录"}
+  ],
+  "ignored": [
+    {"path": "work_*", "why": "判分器的构建产物（obj_dir、生成的 testbench）"},
+    {"path": "obj_dir", "why": "构建产物"}
+  ],
+  "build": {
+    "toolchain": "Verilator 5.050（source toolchain/env.sh）",
+    "cmd": "verilator --cc --exe --build -Wno-fatal -Wno-WIDTHTRUNC -Wno-WIDTHEXPAND -sv --top-module <模块> <base 源与依赖闭包>",
+    "outputs": ["可执行仿真模型。依赖闭包（含 common_cells 子模块）由 missions/l5calibration/equiv_check.py 解析"]
+  },
+  "run": {
+    "simulator": "verilator",
+    "mode": "双实例对拍",
+    "cmd_template": "python3 missions/l5calibration/equiv_check.py --repo benchmarks/rtl-benchls/repo_cache/<仓库> --top-file <案例>/base.sv --module <模块> --commit <base_commit> [--drive-file <定向激励>] [--seed <种子>]",
+    "params": {"cycles": 8192, "seed": 20261117},
+    "note": "不给 --drive-file 时用 fill128 随机激励；种子与周期数只出现在生成的 work_*/tb.cpp 里"
+  },
+  "oracle": {
+    "kind": "equivalence",
+    "spec": "与参考答案逐拍对拍等价（全部输出端口零差）。三步判分：golden 对 golden 必须过；golden 对 base 必须失败（证明激励能抓到这个缺陷）；golden 对作答",
+    "executor": "unspecified",
+    "discrimination": "unknown",
+    "evidence": "missions/l5calibration/equiv_check.py；逐例的区分度见案例清单"
+  },
+  "frames": ["F2"],
+  "cases": {"manifest": "cases.jsonl", "count": 51}
+}

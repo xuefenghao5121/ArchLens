@@ -51,6 +51,9 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import bench  # noqa: E402  benchmark 契约：描述文件校验、归类、案例清单、形态×模板兼容表
+
 # ---------------------------------------------------------------- 常量
 
 SCHEMA_VERSION = "2.0"
@@ -5556,15 +5559,199 @@ def _bench_import(w, name, kind, note, art_type, paths, agent=""):
     return {**entry, "new_refs": new_refs}
 
 
+def _bench_import_descriptor(w, desc_path, agent=""):
+    """按描述文件导入：校验 → 归类 → 案例清单 → 入册 → 写登记册。
+
+    可见输入逐个入册（立项冻结输入清单要用它们的编号）；判分材料与未归类文件只在归类清单里记哈希，
+    不入册、不复制。归类清单本身是一个工件：每个文件的类别、角色、哈希都在里面，按内容寻址。
+    """
+    rep_ = bench.check_descriptor(desc_path, w.root)
+    if rep_["errors"]:
+        raise SystemExit("benchmark 描述文件没有通过校验：\n  " + "\n  ".join(rep_["errors"]))
+    d, cls, rows = rep_["descriptor"], rep_["classification"], rep_["cases"]
+    root = Path(rep_["root"])
+    root_rel = root.relative_to(w.root).as_posix() if (w.root == root or w.root in root.parents) else str(root)
+    name = d["name"]
+    files = []
+    for cls_name in ("inputs", "hidden", "unclassified"):
+        for f in cls[cls_name]:
+            p = root / f["path"]
+            rec = {"path": f["path"], "class": cls_name, "role": f.get("role", ""), "size": f["size"],
+                   "sha256": bench.sha256_file(p)}
+            if cls_name == "inputs":
+                art = w.register_artifact(
+                    str(p), artifact_type=_guess_artifact_type(p),
+                    note=f"benchmark 输入：{name}" + (f"（{f['role']}）" if f.get("role") else ""),
+                    role="benchmark-input", agent=agent)
+                rec["artifact_id"] = art["artifact_id"]
+            files.append(rec)
+    for f in cls["ignored"]:
+        files.append({"path": f["path"], "class": "ignored", "why": f.get("why", ""), "size": f["size"]})
+    manifest = {"benchmark": name, "form": d["form"], "root": root_rel,
+                "counts": {k: len(cls[k]) for k in cls},
+                "file_count": sum(len(v) for v in cls.values()),
+                "total_size": sum(x["size"] for v in cls.values() for x in v),
+                "files": sorted(files, key=lambda x: (x["class"], x["path"]))}
+    man_rec = w.register_manifest(name, manifest, root_rel, note=f"benchmark 归类清单：{name}", agent=agent)
+    desc_rec = w.register_artifact(desc_path, artifact_type="config",
+                                   note=f"benchmark 描述文件：{name}", role="benchmark-descriptor", agent=agent)
+    cases_rec = None
+    if (d.get("cases") or {}).get("manifest"):
+        cp = Path(desc_path).resolve().parent / d["cases"]["manifest"]
+        cases_rec = w.register_artifact(str(cp), artifact_type="manifest",
+                                        note=f"benchmark 案例清单：{name}", role="benchmark-cases", agent=agent)
+    csum, comp = rep_["case_summary"], rep_["completeness"]
+    entry = {"name": name,
+             "kind": f"{bench.FORMS[d['form']]['label']}：{d.get('title') or d.get('summary') or ''}",
+             "artifact_refs": [r["artifact_id"] for r in (man_rec, desc_rec, cases_rec) if r],
+             "imported_at": now(), "agent": agent,
+             "form": d["form"], "language": d["language"], "root": root_rel,
+             "descriptor_artifact": desc_rec["artifact_id"],
+             "cases_artifact": cases_rec["artifact_id"] if cases_rec else "",
+             "manifest_artifact": man_rec["artifact_id"],
+             "cases_count": csum["count"], "exposed_count": csum["seen"], "defect_count": csum["defect"],
+             "unclassified_count": len(cls["unclassified"]),
+             "inputs_count": len(cls["inputs"]), "hidden_count": len(cls["hidden"]),
+             "discrimination": csum["discrimination"],
+             "oracle": (d.get("oracle") or {}).get("kind", ""),
+             "has_build": None if comp["build"] is None else bool(comp["build"]),
+             "has_run": None if comp["run"] is None else bool(comp["run"]),
+             "has_metrics": None if comp["metrics"] is None else comp["metrics"] > 0,
+             "metrics_count": comp["metrics"],
+             "frames": list(d.get("frames") or []),
+             "warnings": list(rep_["warnings"])}
+    append_jsonl(w.idx_benchmarks, entry)
+    return {**entry, "new_refs": entry["artifact_refs"]}
+
+
 def cmd_bench_import(w, args):
-    res = _bench_import(w, args.name, args.kind, args.note, args.type, args.paths, agent=args.agent)
-    print(f"\nbenchmark 已导入：{res['name']} —— {', '.join(res['new_refs']) or '（内容已登记）'}")
+    if getattr(args, "descriptor", None):
+        res = _bench_import_descriptor(w, args.descriptor, agent=args.agent)
+    else:
+        if not args.paths:
+            raise SystemExit("错误：bench-import 要么给 --descriptor <benchmark.json>，要么给文件或目录路径")
+        res = _bench_import(w, args.name, args.kind, args.note, args.type, args.paths, agent=args.agent)
+        res.setdefault("form", bench.UNDECLARED)
+    print(f"\nbenchmark 已导入：{res['name']}（{bench.FORMS.get(res.get('form'), {}).get('label', bench.UNDECLARED_LABEL)}）"
+          f" —— {', '.join(res['new_refs']) or '（内容已登记）'}")
+    if res.get("form") == bench.UNDECLARED:
+        print("  注意：这次导入没有描述文件。agent 看什么、怎么构建、怎么判，都没有记录；"
+              "补一份 benchmark.json 再导一次（wf bench-check 可先预览）。")
+    for x in res.get("warnings") or []:
+        print(f"  注意：{x}")
     print(f"  立项：wf task-new --title … --goal … --benchmark {res['name']} --template …")
 
 
-def _resolve_benchmarks(w, refs):
+def cmd_bench_check(w, args):
+    """只预览不写：校验结果、三张清单各多少文件、未归类文件、案例概况。"""
+    rep_ = bench.check_descriptor(args.descriptor, w.root)
+    d, cls = rep_["descriptor"], rep_["classification"]
+    label = bench.FORMS.get(d.get("form"), {}).get("label", str(d.get("form")))
+    print(f"benchmark：{d.get('name')}（{label}｜{bench.LANGUAGES.get(d.get('language'), d.get('language'))}）")
+    print(f"  根目录：{rep_['root']}")
+    for x in rep_["errors"]:
+        print(f"  ✗ {x}")
+    for x in rep_["warnings"]:
+        print(f"  ! {x}")
+    if cls["inputs"] or cls["hidden"] or rep_["ok"]:
+        by = collections.Counter(x.get("role", "") for x in cls["inputs"])
+        print(f"  agent 可见 {len(cls['inputs'])} 个文件：" + "、".join(
+            f"{bench.INPUT_ROLES.get(k, k) or '未标角色'} {v}" for k, v in by.items()))
+        by = collections.Counter(x.get("role", "") for x in cls["hidden"])
+        print(f"  判分材料 {len(cls['hidden'])} 个文件：" + "、".join(
+            f"{bench.HIDDEN_ROLES.get(k, k) or '未标角色'} {v}" for k, v in by.items()))
+    print(f"  忽略 {len(cls['ignored'])} 个；未归类 {len(cls['unclassified'])} 个")
+    csum = rep_["case_summary"]
+    if csum["count"]:
+        print(f"  案例 {csum['count']} 个：已被看过 {csum['seen']}，题目有缺陷 {csum['defect']}；"
+              "判分区分度 " + "、".join(f"{bench.DISCRIMINATION[k]} {v}" for k, v in csum["discrimination"].items()))
+    comp = rep_["completeness"]
+    print("  构建命令：" + ("有" if comp["build"] else ("无" if comp["build"] is False else "本形态不要求"))
+          + "；运行：" + ("有" if comp["run"] else ("无" if comp["run"] is False else "本形态不要求"))
+          + f"；判据：{bench.ORACLES.get(comp['oracle'] or '', comp['oracle'] or '—')}"
+          + f"；指标：{str(comp['metrics']) + ' 项' if comp['metrics'] is not None else '本形态不要求'}")
+    print("  结论：" + ("通过，可以导入" if rep_["ok"] else "未通过"))
+    return 0 if rep_["ok"] else 1
+
+
+def cmd_bench_build_cases(w, args):
+    """从已知的数据集布局生成案例清单（cases.jsonl）。"""
+    if args.overrides:
+        overrides = json.loads(Path(args.overrides).read_text(encoding="utf-8"))
+    else:
+        overrides = {}
+    # 参数叫 --data 而不是 --root：全局已有 --root（仓库根），同名会被盖住
+    if args.family == "cvdp":
+        rows = bench.build_cases_cvdp(args.data)
+    elif args.family == "rtl-benchls":
+        rows = bench.build_cases_rtl_benchls(args.data, tracking_path=args.tracking, overrides=overrides)
+    else:
+        raise SystemExit(f"错误：不认识的题集家族：{args.family}（可选：cvdp、rtl-benchls）")
+    out = bench.write_cases(rows, args.out)
+    csum = bench.summarize_cases(rows)
+    print(f"已生成案例清单：{out}（{csum['count']} 例；已被看过 {csum['seen']}；题目有缺陷 {csum['defect']}）")
+    return csum
+
+
+def cmd_bench_annotate(w, args):
+    """给已有条目补一条说明（登记册是追加式的：写一行新的，同名取最后一行）。"""
+    prev = w.benchmarks().get(args.name)
+    if not prev:
+        raise SystemExit(f"错误：benchmark 不认识：{args.name}")
+    entry = dict(prev)
+    entry["imported_at"] = now()
+    entry["agent"] = args.agent
+    if args.superseded_by:
+        entry["superseded_by"] = args.superseded_by
+    if args.why:
+        entry["note"] = args.why
+    append_jsonl(w.idx_benchmarks, entry)
+    print(f"已记录：{args.name}" + (f" → 被 {args.superseded_by} 取代" if args.superseded_by else "")
+          + (f"（{args.why}）" if args.why else ""))
+
+
+def bench_cases(w, item):
+    """一个 benchmark 的案例清单（没有清单的返回空列表）。"""
+    aid = item.get("cases_artifact")
+    rec = w.artifacts().get(aid) if aid else None
+    if not rec or not rec.get("relpath"):
+        return []
+    p = w.root / rec["relpath"]
+    if not p.is_file():
+        return []
+    rows = []
+    for line in p.read_text(encoding="utf-8").splitlines():
+        if line.strip():
+            try:
+                rows.append(json.loads(line))
+            except ValueError:
+                continue
+    return rows
+
+
+def _template_components(template):
+    """一条流程模板里的框（组件名，如 L1、L5d、L8）。"""
+    try:
+        return [nd.get("component", "") for nd in _load_layer_bus().expand_template(template)["nodes"]]
+    except Exception:  # noqa: BLE001
+        return []
+
+
+def _parse_case_args(values):
+    """--case NAME:CASE_ID → {NAME: [CASE_ID, …]}"""
+    out = {}
+    for v in values or []:
+        name, sep, cid = str(v).partition(":")
+        if not sep or not name.strip() or not cid.strip():
+            raise SystemExit(f"错误：--case 要写成 benchmark名:案例编号（收到：{v}）")
+        out.setdefault(name.strip(), []).append(cid.strip())
+    return out
+
+
+def _resolve_benchmarks(w, refs, cases=None):
     """--benchmark 的每一项：全局清单里的名字，或已登记的工件 id。
-    （旧领域包里登记过、还没并进全局清单的 benchmark 也认。）"""
+    （旧领域包里登记过、还没并进全局清单的 benchmark 也认。）
+    有描述文件的带上形态等契约字段；cases 是 {benchmark名: [案例编号]} 的选择。"""
     arts = w.artifacts()
     known = dict(w.benchmarks())
     for p in sorted(w.domains.glob("*/pack.json")):
@@ -5579,6 +5766,19 @@ def _resolve_benchmarks(w, refs):
         if hit:
             item = {"name": hit["name"], "kind": hit.get("kind", ""),
                     "artifact_refs": list(hit.get("artifact_refs", []))}
+            # 契约字段：有描述文件的带上；没有的如实标「未声明形态」
+            for k in ("form", "language", "descriptor_artifact", "cases_artifact", "manifest_artifact",
+                      "cases_count", "exposed_count", "unclassified_count", "superseded_by", "note"):
+                if hit.get(k) is not None:
+                    item[k] = hit[k]
+            item.setdefault("form", bench.UNDECLARED)
+            picked = (cases or {}).get(hit["name"])
+            if picked:
+                have = {r["id"] for r in bench_cases(w, item)}
+                unknown = [c for c in picked if c not in have]
+                if unknown:
+                    raise SystemExit(f"错误：{hit['name']} 里没有这些案例：{'、'.join(unknown[:5])}")
+                item["case_ids"] = list(picked)
         elif ref in arts:
             item = {"name": Path(arts[ref].get("uri", "")).name or ref,
                     "kind": arts[ref].get("artifact_type", ""), "artifact_refs": [ref]}
@@ -5599,6 +5799,37 @@ def _signer_or_pending(args):
     return signer
 
 
+def _benchmark_warnings(w, benchmarks, template):
+    """立项提醒（不拦截）：形态 × 模板撑不住的层、已被取代的 benchmark、选中的案例能不能用来测能力。"""
+    out = bench.compat_warnings([b.get("form") for b in benchmarks], _template_components(template))
+    for b in benchmarks:
+        if b.get("superseded_by"):
+            out.append(f"{b['name']} 已被 {b['superseded_by']} 取代"
+                       + (f"（{b['note']}）" if b.get("note") else "") + "：新建任务请改用后者。")
+        if b.get("cases_artifact"):
+            rows = bench_cases(w, b)
+            sel = [r for r in rows if not b.get("case_ids") or r["id"] in b["case_ids"]]
+            out += [f"{b['name']}：" + x for x in bench.case_warnings(sel, b.get("form"))]
+    return out
+
+
+def task_benchmark_warnings(w, refs, template, case_args=None):
+    """只算提醒、不立项：界面在提交前先给人看。返回 (每个 benchmark 的摘要, 提醒列表)。"""
+    benchmarks = _resolve_benchmarks(w, refs, case_args)
+    views = []
+    for b in benchmarks:
+        rows = bench_cases(w, b) if b.get("cases_artifact") else []
+        sel = [r for r in rows if not b.get("case_ids") or r["id"] in b["case_ids"]]
+        views.append({"name": b["name"], "form": b.get("form"), "language": b.get("language", ""),
+                      "kind": b.get("kind", ""),
+                      "cases_total": len(rows), "cases_selected": len(sel) if rows else 0,
+                      "cases_seen": sum(1 for r in sel if (r.get("exposure") or {}).get("seen")),
+                      "inputs_selected": sum(len(r.get("inputs") or []) for r in sel) if rows else None,
+                      "hidden_selected": sum(len(r.get("hidden") or []) for r in sel) if rows else None,
+                      "unclassified_count": b.get("unclassified_count", 0)})
+    return views, _benchmark_warnings(w, benchmarks, template)
+
+
 def cmd_task_new(w, args):
     """立项：标题 + 目标（不变量）+ benchmark + 流程模板。写成任务记录与章程决策。
     没有成功判据：任务长什么样、怎样算完成，只由流程模板决定（本轮每个框都核对通过）。"""
@@ -5610,7 +5841,7 @@ def cmd_task_new(w, args):
     if template not in template_ids():
         raise SystemExit(f"错误：未知模板（可选：{', '.join(template_ids())}）")
     layered = is_layered_template(template)
-    benchmarks = _resolve_benchmarks(w, args.benchmark)
+    benchmarks = _resolve_benchmarks(w, args.benchmark, _parse_case_args(getattr(args, "case", None)))
     if not benchmarks:
         raise SystemExit("错误：至少给一个 --benchmark（先 wf bench-import 导入）")
     hits = goal_process_hits(statement)
@@ -5618,6 +5849,10 @@ def cmd_task_new(w, args):
         print(f"  注意：目标里出现了过程要求（命中：{'、'.join(hits)}）。流程由模板决定；"
               f"目标该写要解决的具体问题（症状、期望、边界），例如")
         print("        「FP32 值 -2^31 转 INT32 时被误判为溢出（NV 报 1，应为 0）」。这次照建，不拦。")
+    # benchmark × 流程：这份 benchmark 支撑不了模板里的哪几层；选中的案例还能不能用来测能力。只提醒，不拦。
+    bwarns = _benchmark_warnings(w, benchmarks, template)
+    for x in bwarns:
+        print(f"  注意：{x}")
     signer = _signer_or_pending(args)
     existing = w.tasks()
     slug = _task_slug(args.slug) or _task_slug(title)
@@ -5631,6 +5866,12 @@ def cmd_task_new(w, args):
         raise SystemExit(f"错误：任务已存在：{task_id}，换 --slug")
     ts, status = now(), ("active" if signer else "draft")
     who = args.agent or signer
+    # 冻结输入清单：这个任务立项时对着哪份归类清单、哪些案例。之后清单或数据变了，这里不变。
+    for b in benchmarks:
+        if b.get("manifest_artifact"):
+            b["input_set"] = {"manifest_artifact": b["manifest_artifact"],
+                              "cases_artifact": b.get("cases_artifact", ""),
+                              "case_ids": list(b.get("case_ids") or []) or None, "frozen_at": ts}
     task = {
         "task_id": task_id, "schema_version": "1.1", "namespace": DEFAULT_NAMESPACE,
         "title": title, "status": status, "goal": {"statement": statement},
@@ -5647,7 +5888,8 @@ def cmd_task_new(w, args):
         })
     task = w.save_task(task)
     rec = w.add_decision(
-        "select", f"目标：{statement}\n模板：{template}\nbenchmark：{', '.join(b['name'] for b in benchmarks)}",
+        "select", f"目标：{statement}\n模板：{template}\nbenchmark：" + "、".join(
+            b["name"] + (f"（选中案例 {len(b['case_ids'])} 个）" if b.get("case_ids") else "") for b in benchmarks),
         "high", signer or "pending-user",
         summary=f"任务章程：{title}"[:DECISION_SUMMARY_MAX],
         evidence_refs=[r for b in benchmarks for r in b["artifact_refs"]],
@@ -5675,10 +5917,9 @@ def cmd_task_new(w, args):
     elif task["iterations"]:
         print("  迭代 1 尚无层包：用 wf new-pkg --iteration " + task["iterations"][0]["iteration_id"]
               + " --layer … --slug … 逐层建包")
-    if hits:
-        # 只给调用方（命令行 / 服务端 / 界面）看，不写进任务记录
-        task["_warnings"] = [f"目标里出现了过程要求：{'、'.join(hits)}。流程由模板决定；"
-                             "目标该写要解决的具体问题（症状、期望、边界）。"]
+    # 提醒只给调用方（命令行 / 服务端 / 界面）看，不写进任务记录
+    task["_warnings"] = ([f"目标里出现了过程要求：{'、'.join(hits)}。流程由模板决定；"
+                          "目标该写要解决的具体问题（症状、期望、边界）。"] if hits else []) + bwarns
     return task
 
 
@@ -6325,14 +6566,35 @@ def build_parser():
     s.add_argument("--intent", default="")
     s.set_defaults(fn=cmd_new_mission)
 
-    s = sub.add_parser("bench-import", help="导入 benchmark：负载文件哈希入册；题集目录按文件清单入册（全局清单）")
-    s.add_argument("--name", required=True, help="benchmark 名字（全局清单里的唯一键）")
-    s.add_argument("--kind", default="", help="种类 / 说明（如 虚拟原型、CVDP agentic）")
+    s = sub.add_parser("bench-import",
+                       help="导入 benchmark：--descriptor 按描述文件（校验、归类、案例清单一并入册）；或给文件/目录（旧式，标为未声明形态）")
+    s.add_argument("--descriptor", default="", help="benchmark.json 的路径：写了它就按契约导入")
+    s.add_argument("--name", default="", help="benchmark 名字（全局清单里的唯一键；旧式导入必填）")
+    s.add_argument("--kind", default="", help="种类 / 说明（旧式导入用）")
     s.add_argument("--type", default="", help="文件类工件的类型（默认按扩展名推断）")
     s.add_argument("--note", default="")
     s.add_argument("--agent", default="")
-    s.add_argument("paths", nargs="+", help="文件或目录（可多个）")
+    s.add_argument("paths", nargs="*", help="文件或目录（旧式导入用，可多个）")
     s.set_defaults(fn=cmd_bench_import)
+
+    s = sub.add_parser("bench-check", help="预检一份 benchmark 描述文件：校验、归类、案例概况——只看不写")
+    s.add_argument("--descriptor", required=True, help="benchmark.json 的路径")
+    s.set_defaults(fn=cmd_bench_check)
+
+    s = sub.add_parser("bench-build-cases", help="从已知的数据集布局生成案例清单 cases.jsonl（cvdp / rtl-benchls）")
+    s.add_argument("--family", required=True, choices=["cvdp", "rtl-benchls"])
+    s.add_argument("--data", required=True, help="数据目录（cvdp-data 或 cases 目录）")
+    s.add_argument("--tracking", default="", help="rtl-benchls：tracking_108.json 的路径（历史评分状态）")
+    s.add_argument("--overrides", default="", help="逐例补充 {案例编号: {discrimination, evidence, note}} 的 JSON")
+    s.add_argument("--out", required=True, help="写到哪里（通常与 benchmark.json 同目录）")
+    s.set_defaults(fn=cmd_bench_build_cases)
+
+    s = sub.add_parser("bench-annotate", help="给登记册里的一个 benchmark 追加一条说明（如：已被谁取代）")
+    s.add_argument("--name", required=True)
+    s.add_argument("--superseded-by", default="")
+    s.add_argument("--why", default="")
+    s.add_argument("--agent", default="")
+    s.set_defaults(fn=cmd_bench_annotate)
 
     s = sub.add_parser("task-new",
                        help="立项：标题 + 目标（不变量）+ benchmark + 流程模板；写成任务章程决策。没有成功判据")
@@ -6341,6 +6603,8 @@ def build_parser():
     s.add_argument("--goal", required=True, help="目标原话（不变量，原样显示在每一层）")
     s.add_argument("--benchmark", action="append", default=[],
                    help="全局清单里的 benchmark 名或已登记的 ART- id（可多条）")
+    s.add_argument("--case", action="append", default=[], dest="case",
+                   help="题集里选哪些案例：benchmark名:案例编号（可多条；不写=全部）")
     s.add_argument("--template", default=default_template(), choices=template_ids(),
                    help="流程模板：任务长什么样只由它决定")
     s.add_argument("--create", action="store_true", help="按模板生成本迭代的层包")

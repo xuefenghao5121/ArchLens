@@ -9,6 +9,7 @@ import AgentsPage from './features/config/AgentsPage'
 import AgentDetail from './features/config/AgentDetail'
 import ShelfPage from './features/config/ShelfPage'
 import TemplatesPage from './features/config/TemplatesPage'
+import BenchmarksPage from './features/benchmarks/BenchmarksPage'
 
 // 七个入口：研究总览 / 流程编排 / 证据与回溯 / 演进中心 / Agent 管理 / 技能与工具 / 编排配置。
 // 层详情（/layer/…）与单个 agent（/agents/…）不进侧栏：从列表点进去。
@@ -27,6 +28,7 @@ export default function App() {
           <Route path="/agents/:target" element={<AgentDetail />} />
           <Route path="/shelf" element={<ShelfPage />} />
           <Route path="/templates" element={<TemplatesPage />} />
+          <Route path="/benchmarks" element={<BenchmarksPage />} />
           {/* 旧入口：层级工作台并入流程编排 → 层详情；决策中心并入层详情与研究总览 */}
           <Route path="/layers" element={<Navigate to="/flow" replace />} />
           <Route path="/decisions" element={<Navigate to="/" replace />} />

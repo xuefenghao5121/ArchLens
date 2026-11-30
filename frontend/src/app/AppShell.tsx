@@ -8,6 +8,7 @@ import './app.css'
 const NAV = [
   { to: '/', label: '研究总览', match: (p: string) => p === '/' || p.startsWith('/decisions') },
   { to: '/flow', label: '流程编排', match: (p: string) => p.startsWith('/flow') || p.startsWith('/layer') || p.startsWith('/layers') },
+  { to: '/benchmarks', label: 'Benchmark', match: (p: string) => p.startsWith('/benchmarks') },
   { to: '/evidence', label: '证据与回溯', match: (p: string) => p.startsWith('/evidence') },
   { to: '/evolution', label: '演进中心', match: (p: string) => p.startsWith('/evolution') },
   { to: '/agents', label: 'Agent 管理', match: (p: string) => p.startsWith('/agents') },

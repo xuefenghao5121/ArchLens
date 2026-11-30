@@ -289,9 +289,66 @@ def benchmarks():
             refs.append({"artifact_id": r, "artifact_type": a.get("artifact_type", ""),
                          "size": a.get("size"), "file_count": a.get("file_count"),
                          "uri": a.get("uri", ""), "registered_at": a.get("registered_at", "")})
-        out.append({"name": name, "kind": b.get("kind", ""), "artifact_refs": refs,
-                    "imported_at": b.get("imported_at", "")})
+        out.append(_bench_view(wfmod, b, refs))
     return out
+
+
+_BENCH_VIEW_KEYS = ("language", "root", "descriptor_artifact", "cases_artifact", "manifest_artifact",
+                    "cases_count", "exposed_count", "defect_count", "unclassified_count", "inputs_count",
+                    "hidden_count", "discrimination", "oracle", "has_build", "has_run", "has_metrics",
+                    "metrics_count", "frames", "warnings", "superseded_by", "note")
+
+
+def _bench_view(wfmod, b, refs):
+    """登记册条目给界面的样子：有描述文件的带形态、语言、计数与完整性；没有的如实标「未声明形态」。"""
+    entry = {"name": b.get("name", ""), "kind": b.get("kind", ""), "artifact_refs": refs,
+             "imported_at": b.get("imported_at", ""),
+             "form": b.get("form") or wfmod.bench.UNDECLARED}
+    for k in _BENCH_VIEW_KEYS:
+        if b.get(k) is not None:
+            entry[k] = b[k]
+    return entry
+
+
+_BENCH_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+
+
+def _read_artifact_json(w, arts, aid):
+    rec = arts.get(aid) or {}
+    p = None
+    if rec.get("relpath"):
+        p = w.root / rec["relpath"]
+    elif rec.get("store_path"):
+        p = w.root / rec["store_path"]
+    if not p or not p.is_file():
+        return None
+    try:
+        return json.loads(p.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def benchmark_detail(name):
+    """一个 benchmark 的描述文件、归类清单与案例清单（只读）。"""
+    if not isinstance(name, str) or not _BENCH_NAME_RE.fullmatch(name):
+        raise SystemExit("错误：非法 benchmark 名")
+    wfmod, w = _import_wf()
+    entry = next((b for b in benchmarks() if b["name"] == name), None)
+    if entry is None:
+        raise SystemExit(f"错误：benchmark 不认识：{name}")
+    arts = w.artifacts()
+    cls = _read_artifact_json(w, arts, entry.get("manifest_artifact") or "")
+    files = (cls or {}).get("files") or []
+    view = {"counts": (cls or {}).get("counts") or {}, "file_count": (cls or {}).get("file_count"),
+            "unclassified": [x["path"] for x in files if x.get("class") == "unclassified"][:40],
+            "inputs": [x for x in files if x.get("class") == "inputs"][:400],
+            "hidden": [x for x in files if x.get("class") == "hidden"][:400]}
+    return {"benchmark": entry,
+            "descriptor": _read_artifact_json(w, arts, entry.get("descriptor_artifact") or ""),
+            "classification": view, "cases": wfmod.bench_cases(w, entry),
+            "case_summary": wfmod.bench.summarize_cases(wfmod.bench_cases(w, entry)),
+            "labels": wfmod.bench.LABELS,
+            "isolation": "未隔离：判分材料目前 agent 仍可读取。这一版只登记与展示，不改 agent 的访问权限。"}
 
 
 def package_detail(ref):
@@ -762,20 +819,63 @@ def _str_list(v):
 
 
 def _h_bench_import(w, wfmod, p):
+    """导入 benchmark：给 descriptor 就按描述文件导入（校验、归类、案例清单一并入册）；
+    否则是旧式导入（paths：文件或目录），登记为「未声明形态」。"""
     name = (p.get("name") or "").strip()
     paths = p.get("paths")
-    if not name:
-        raise SystemExit("bench_import 需要 name")
-    if not isinstance(paths, list) or not paths:
-        raise SystemExit("bench_import 需要 paths（文件或目录的路径列表）")
-    resolved = [_inside_root(w, x) for x in paths]
+    if not (p.get("descriptor") or "").strip():
+        if not name:
+            raise SystemExit("bench_import 需要 name（或改用 descriptor）")
+        if not isinstance(paths, list) or not paths:
+            raise SystemExit("bench_import 需要 paths（文件或目录的路径列表），或改用 descriptor")
+        resolved = [_inside_root(w, x) for x in paths]
+    else:
+        resolved = []  # 描述文件自带名字与路径，不再需要 name / paths
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
-        res = wfmod._bench_import(w, name, (p.get("kind") or "").strip(),
-                                  (p.get("note") or "").strip(), (p.get("type") or "").strip(),
-                                  resolved, agent=_agent(p))
+        if (p.get("descriptor") or "").strip():
+            desc = _inside_root(w, p["descriptor"])
+            if not Path(desc).is_file():
+                raise SystemExit("错误：descriptor 须是 benchmark.json 文件的路径")
+            res = wfmod._bench_import_descriptor(w, desc, agent=_agent(p))
+        else:
+            res = wfmod._bench_import(w, name, (p.get("kind") or "").strip(),
+                                      (p.get("note") or "").strip(), (p.get("type") or "").strip(),
+                                      resolved, agent=_agent(p))
+            res.setdefault("form", wfmod.bench.UNDECLARED)
     res["benchmarks"] = benchmarks()
     return res
+
+
+def _h_bench_compat(w, wfmod, p):
+    """立项前预览（不写）：选了这些 benchmark、案例和流程模板，会有哪些提醒；agent 将看到多少输入。"""
+    template = (p.get("template") or "").strip()
+    if not template:
+        raise SystemExit("bench_compat 需要 template（流程模板 id）")
+    names = _str_list(p.get("benchmarks"))
+    if not names:
+        raise SystemExit("bench_compat 需要 benchmarks（benchmark 名列表）")
+    cases = [f"{n}:{c}" for n, ids in (p.get("cases") or {}).items() if isinstance(ids, list) for c in ids]
+    views, warns = wfmod.task_benchmark_warnings(w, names, template, wfmod._parse_case_args(cases))
+    return {"benchmarks": views, "warnings": warns,
+            "labels": wfmod.bench.LABELS,
+            "isolation": "未隔离：判分材料目前 agent 仍可读取。这一版只登记与展示。"}
+
+
+def _h_bench_check(w, wfmod, p):
+    """导入前预览：校验描述文件、归类、案例概况。什么都不写。"""
+    raw = (p.get("descriptor") or "").strip()
+    if not raw:
+        raise SystemExit("bench_check 需要 descriptor（benchmark.json 的路径）")
+    rep_ = wfmod.bench.check_descriptor(_inside_root(w, raw), w.root)
+    cls = rep_["classification"]
+    return {"ok": rep_["ok"], "errors": rep_["errors"], "warnings": rep_["warnings"],
+            "missing": rep_["missing"], "form": (rep_["descriptor"] or {}).get("form"),
+            "counts": {k: len(v) for k, v in cls.items()},
+            "inputs": cls["inputs"][:60], "hidden": cls["hidden"][:60],
+            "unclassified": [x["path"] for x in cls["unclassified"]][:40],
+            "case_summary": rep_["case_summary"], "completeness": rep_["completeness"],
+            "cases": rep_["cases"][:5]}
 
 
 def _h_task_new(w, wfmod, p):
@@ -783,6 +883,7 @@ def _h_task_new(w, wfmod, p):
         title=p.get("title") or "", slug=p.get("slug") or "", goal=p.get("goal") or "",
         benchmark=_str_list(p.get("benchmarks")), template=p.get("template") or "",
         create=bool(p.get("create")), owner=p.get("owner") or "",
+        case=[f"{n}:{c}" for n, ids in (p.get("cases") or {}).items() if isinstance(ids, list) for c in ids],
         **{"as": p.get("as") or ""}, note=p.get("note") or "", agent=_agent(p)))
     return {"task_id": task["task_id"], "status": task["status"], "title": task["title"],
             "flow_template": task.get("flow_template", ""), "warnings": task.get("_warnings", []),
@@ -1033,6 +1134,8 @@ HANDLERS = {
     "reject": _h_reject,
     "rollback": _h_rollback,
     "bench_import": _h_bench_import,
+    "bench_check": _h_bench_check,
+    "bench_compat": _h_bench_compat,
     "task_new": _h_task_new,
     "iter_new": _h_iter_new,
     "new_pkg": _h_new_pkg,
@@ -1242,6 +1345,8 @@ class Handler(SimpleHTTPRequestHandler):
             self._guard(evidence, qs.get("domain", [None])[0])
         elif path == "/api/benchmarks":
             self._guard(benchmarks)
+        elif path.startswith("/api/benchmarks/"):
+            self._guard(benchmark_detail, unquote(path[len("/api/benchmarks/"):]))
         elif path == "/api/artifact":
             self._guard(artifact_read, qs.get("pkg", [None])[0], qs.get("id", [None])[0])
         elif path == "/api/archived-tasks":

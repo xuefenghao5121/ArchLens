@@ -22,6 +22,7 @@ import uuid
 from pathlib import Path
 from typing import TypedDict
 
+import bench  # noqa: E402
 import runtime as v1
 import wf
 
@@ -90,7 +91,7 @@ def _tool_schemas(layer):
             "parameters": {"type": "object", "properties": {
                 "limit": {"type": "integer", "description": "最多读取几个作业，默认 2"}}, "required": []}}},
         {"type": "function", "function": {
-            "name": "benchmark_list", "description": "全局 benchmark 清单（名字、种类、登记工件数）。",
+            "name": "benchmark_list", "description": "全局 benchmark 清单：名字、形态（负载/修缺陷/看规格写 RTL/设计单元，或未声明）、语言、案例数与已被看过的数量。未声明形态的，agent 看什么、怎么判都没有记录。",
             "parameters": {"type": "object", "properties": {}, "required": []}}},
         {"type": "function", "function": {
             "name": "case_list", "description": "列出 missions 下的案例目录。",
@@ -379,10 +380,16 @@ def _tool_experience(job, args, w):
 
 
 def _tool_benchmarks(job, args, w):
+    """全局 benchmark 清单。有描述文件的带上形态、语言与计数；没有的如实标「未声明形态」。"""
     out = []
-    for name, rec in w.benchmarks().items():
-        out.append({"name": name, "kind": rec.get("kind", ""),
-                    "artifacts": len(rec.get("artifact_refs") or [])})
+    for name, rec in sorted(w.benchmarks().items()):
+        form = rec.get("form") or bench.UNDECLARED
+        item = {"name": name, "kind": rec.get("kind", ""), "artifacts": len(rec.get("artifact_refs") or []),
+                "form": form, "form_label": bench.FORMS.get(form, {}).get("label", bench.UNDECLARED_LABEL)}
+        for k in ("language", "cases_count", "exposed_count", "unclassified_count", "superseded_by"):
+            if rec.get(k) is not None:
+                item[k] = rec[k]
+        out.append(item)
     return {"benchmarks": out[:80]}
 
 

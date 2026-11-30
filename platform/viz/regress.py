@@ -83,6 +83,7 @@ def build_sandbox(root):
                         ignore=shutil.ignore_patterns("__pycache__", "idempotency.jsonl"))
     # agent 定义会核对 skills 在不在磁盘上；沙箱里也给一份
     shutil.copytree(REPO / ".agents", root / ".agents")
+    shutil.copytree(REPO / "platform" / "benchmarks", root / "platform" / "benchmarks")
     (root / "platform" / "viz").mkdir()
     shutil.copy2(REPO / "platform" / "viz" / "server.py", root / "platform" / "viz" / "server.py")
     shutil.copytree(REPO / "domains", root / "domains")
@@ -360,8 +361,12 @@ def run(ctx: Ctx):
               and g["layers"][0]["deliverables"] == ["负载", "指标定义", "基线"]
               and g["truth"] == {"observed": "实测", "deduced": "推断", "assumed": "拍定"}
               and set(g["frames"]) == {"F0", "F1", "F2", "F3"} and g["states"][0] == "已作废", str(g)[:200])
-    ctx.check("/api/benchmarks：全局清单，不带领域",
-              sorted(b["name"] for b in ctx.get("/api/benchmarks")) == ["cvfpu-cast-overflow", "vp-int4-attention"])
+    bm = ctx.get("/api/benchmarks")
+    ctx.check("/api/benchmarks：全局清单，不带领域，带契约字段",
+              sorted(b["name"] for b in bm) == ["cvdp", "cvfpu-cast-overflow", "rtl-benchls-t3", "vp-int4-attention"]
+              and {b["name"]: b["form"] for b in bm} == {"cvdp": "spec_to_rtl", "cvfpu-cast-overflow": "undeclared",
+                                                         "rtl-benchls-t3": "rtl_issue", "vp-int4-attention": "workload"},
+              str(bm)[:260])
     st_d, _ = ctx.req("GET", "/api/domains")
     st_r, _ = ctx.req("GET", "/api/decisions")
     ctx.check("/api/domains 与 /api/decisions 已停用 → 404", st_d == 404 and st_r == 404, f"HTTP {st_d} {st_r}")
@@ -1460,6 +1465,58 @@ def run(ctx: Ctx):
               [(r["from_layer"], r["id"]) for r in rows] == [("L7", "BR-1"), ("L7", "BR-3"), ("L3", "BR-1"), ("L3", "BR-3")]
               and [len(r["tests"]) for r in rows] == [1, 0, 1, 0], str(rows)[:320])
     ctx.check("判据来源：放弃的判据带理由", rows[1]["waived"] == "本轮不测：留给下一轮", str(rows[1]))
+
+    print("R23 benchmark 契约：预检、导入、立项冻结输入清单")
+    probe = ctx.root / "benchprobe"
+    probe.mkdir()
+    (probe / "bug.sv").write_text("module bug(input logic a, output logic y); assign y = a; endmodule\n")
+    (probe / "golden.sv").write_text("module bug(input logic a, output logic y); assign y = a; endmodule\n")
+    (probe / "benchmark.json").write_text(json.dumps({
+        "schema_version": "1.0", "name": "probe-rtl", "title": "契约自检用",
+        "form": "rtl_issue", "language": "systemverilog", "root": "benchprobe",
+        "inputs": [{"path": "bug.sv", "role": "source"}],
+        "hidden": [{"path": "golden.sv", "role": "reference"}],
+        "ignored": [{"path": "benchmark.json", "why": "描述文件本身"}, {"path": "broken.json", "why": "反例"}],
+        "oracle": {"kind": "equivalence", "spec": "与参考等价"}}, ensure_ascii=False))
+    st, jc = ctx.post({"action": "bench_check", "descriptor": "benchprobe/benchmark.json"})
+    res = jc.get("result") or {}
+    ctx.check("bench_check：预检通过，分出 1 个输入与 1 个判分材料",
+              jc.get("ok") and res.get("ok") and res.get("counts") == {"inputs": 1, "hidden": 1, "ignored": 1, "unclassified": 0},
+              str(res)[:240])
+    (probe / "broken.json").write_text(json.dumps({
+        "schema_version": "1.0", "name": "probe-broken", "form": "workload", "language": "asm", "root": ".",
+        "inputs": [{"path": "bug.sv", "role": "source"}], "hidden": [],
+        "oracle": {"kind": "hidden_tests", "spec": "x"}}, ensure_ascii=False))
+    st, jb = ctx.post({"action": "bench_check", "descriptor": "benchprobe/broken.json"})
+    ctx.check("bench_check：负载缺构建/运行/护栏/指标 → 逐条拒绝",
+              (jb.get("result") or {}).get("ok") is False and
+              all(k in str((jb.get("result") or {}).get("errors")) for k in ("build", "run", "oracle", "metrics")),
+              str(jb)[:300])
+    st, ji = ctx.post({"action": "bench_import", "descriptor": "benchprobe/benchmark.json", "agent": "tester"})
+    ctx.check("按描述文件导入：登记形态、语言与归类清单",
+              ji.get("ok") and (ji.get("result") or {}).get("form") == "rtl_issue"
+              and (ji.get("result") or {}).get("language") == "systemverilog"
+              and (ji.get("result") or {}).get("manifest_artifact"),
+              str(ji)[:260])
+    cd = ctx.get("/api/benchmarks/cvdp")
+    ctx.check("题集详情：CVDP 394 例，输入与判分材料分开列",
+              len(cd.get("cases") or []) == 394 and cd["classification"]["counts"]["hidden"] > 0
+              and cd["classification"]["counts"]["inputs"] > 0, str(cd.get("case_summary"))[:200])
+    st, jt = ctx.post({"action": "task_new", "title": "契约自检任务", "goal": "检查立项时冻结输入清单",
+                       "benchmarks": ["rtl-benchls-t3"], "template": "bug_fix_with_attribution",
+                       "create": False, "agent": "tester",
+                       "cases": {"rtl-benchls-t3": ["openhwgroup_cvfpu_97_83"]}})
+    tid2 = (jt.get("result") or {}).get("task_id", "")
+    sv2 = ctx.get("/api/state")
+    trec = next((t for t in sv2["tasks"] if t["task_id"] == tid2), {})
+    b0 = (trec.get("benchmarks") or [{}])[0]
+    ctx.check("立项把选中案例与归类清单冻结进任务记录",
+              jt.get("ok") and b0.get("case_ids") == ["openhwgroup_cvfpu_97_83"]
+              and (b0.get("input_set") or {}).get("manifest_artifact")
+              and (b0.get("input_set") or {}).get("cases_artifact"), str(b0)[:300])
+    ctx.check("立项提醒：选中的案例已经被看过，不能用来测能力",
+              any("已经被看过" in w for w in (jt.get("result") or {}).get("warnings") or []),
+              str((jt.get("result") or {}).get("warnings"))[:300])
 
     print("R9 引擎自检")
     rc, out = ctx.wf("selftest")

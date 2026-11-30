@@ -35,7 +35,24 @@
         "properties": {
           "name": {"type": "string", "minLength": 1},
           "kind": {"type": "string"},
-          "artifact_refs": {"type": "array", "items": {"type": "string"}}
+          "artifact_refs": {"type": "array", "items": {"type": "string"}},
+          "form": {"type": "string", "description": "benchmark 形态；没有描述文件的旧条目为 undeclared"},
+          "language": {"type": "string"},
+          "descriptor_artifact": {"type": "string"},
+          "cases_artifact": {"type": "string"},
+          "manifest_artifact": {"type": "string"},
+          "cases_count": {"type": "integer"},
+          "case_ids": {"type": "array", "items": {"type": "string"}},
+          "input_set": {
+            "type": "object",
+            "description": "立项时冻结的输入清单：对着哪份归类清单与案例清单、选了哪些案例。之后清单或数据变了，这里不变",
+            "properties": {
+              "manifest_artifact": {"type": "string"},
+              "cases_artifact": {"type": "string"},
+              "case_ids": {"type": ["array", "null"], "items": {"type": "string"}},
+              "frozen_at": {"type": "string"}
+            }
+          }
         }
       }
     },

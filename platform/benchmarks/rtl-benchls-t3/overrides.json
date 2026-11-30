@@ -1,0 +1,7 @@
+{
+  "openhwgroup_cvfpu_97_83": {
+    "discrimination": "proven",
+    "evidence": "missions/l5calibration/cases/openhwgroup_cvfpu_97_83/work_L2/res_equiv_directed.log",
+    "note": "案例目录里的 RESULT.txt 是早期失败记录（激励文件枚举名写错，三步都是 BUILD FAIL），已过时。之后用判分侧定向激励 drive.sv 重跑，对拍出现 6 处差异（MISMATCH status_o @10、extension_bit_o @10），说明这组激励能抓到缺陷。日志没有标明比对的两版，按命名与流程是 golden 对 base。平台 L7 另有两遍编译实测（RES-20261128-6955、RES-20261128-8478）"
+  }
+}

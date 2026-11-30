@@ -74,3 +74,25 @@
 .tf-import { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 10px; display: flex; flex-direction: column; gap: 8px; }
 .tf-result { margin-top: 6px; font-size: 12px; color: var(--text); }
 .tf-foot { display: flex; gap: 8px; justify-content: flex-end; margin-top: 12px; }
+
+/* ---- benchmark 契约：形态、案例选择、可见性预检 ---- */
+.tf-bench-item { border-bottom: 1px dashed var(--line); padding: 4px 0 8px; }
+.tf-bench-item:last-child { border-bottom: none; }
+.tf-bench-know { display: flex; gap: 8px; flex-wrap: wrap; align-items: baseline; margin: 2px 0 4px 24px; font-size: 11.5px; }
+.tf-bench-know .bmp-form { font-size: 11px; line-height: 16px; padding: 0 6px; border-radius: 8px; border: 1px solid var(--line); }
+.tf-bench-know .bmp-form.workload { color: #60a5fa; border-color: #60a5fa; }
+.tf-bench-know .bmp-form.rtl_issue { color: #fbbf24; border-color: #fbbf24; }
+.tf-bench-know .bmp-form.spec_to_rtl { color: #a78bfa; border-color: #a78bfa; }
+.tf-bench-know .bmp-form.design_unit { color: #34d399; border-color: #34d399; }
+.tf-bench-know .bmp-form.undeclared { color: var(--danger); border-color: var(--danger); }
+.tf-bench-know .warn, .tf-compat-out .warn { color: var(--warning); }
+.tf-cases { margin: 4px 0 0 24px; font-size: 12px; }
+.tf-cases-head { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; color: var(--muted); }
+.tf-cases details { margin-top: 4px; }
+.tf-cases summary { cursor: pointer; color: var(--muted); font-size: 11.5px; }
+.tf-case-list { max-height: 190px; overflow: auto; border: 1px solid var(--line); border-radius: 6px; padding: 4px 6px; margin-top: 4px; }
+.tf-case { display: flex; gap: 6px; align-items: baseline; font-size: 11.5px; padding: 1px 0; flex-wrap: wrap; }
+.tf-case .ok { color: #34d399; }
+.tf-case .bad { color: var(--danger); }
+.tf-compat { margin: 0 0 10px 102px; }
+.tf-compat-out { margin-top: 6px; border-left: 2px solid var(--line); padding-left: 8px; }

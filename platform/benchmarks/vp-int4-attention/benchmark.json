@@ -1,0 +1,52 @@
+{
+  "schema_version": "1.0",
+  "name": "vp-int4-attention",
+  "title": "SME2 虚拟原型基线负载：64×64 attention，int4 量化的 K",
+  "summary": "手写 AArch64 汇编内核，SVE2 中性基线，不用 libc；用来量周期、做性能归因。",
+  "form": "workload",
+  "language": "asm",
+  "provenance": {
+    "dataset": "SME2 虚拟原型（自建）",
+    "version": "FLOW-1 封板版",
+    "reference": "deliverables/usage/analysis-software.md §1、run-guide.md"
+  },
+  "root": "fs/user",
+  "inputs": [
+    {"path": "vp_int4_attn.S", "role": "source", "language": "asm",
+     "note": "64 个 query 行 × 64 个 key，head dim 64；K 以 int4 半字节打包，每次使用都反量化。warmup 之后在 m5 reset_stats 与 m5 fail 之间是测量窗口"}
+  ],
+  "hidden": [],
+  "ignored": [
+    {"path": "*.S", "why": "其他内核、变体与实验（不属于这一份 benchmark）"},
+    {"path": "*.o", "why": "历史构建产物"},
+    {"path": "*.bin", "why": "历史构建产物"},
+    {"path": "*.out", "why": "历史构建产物"},
+    {"path": "*.hack", "why": "历史实验"},
+    {"path": "[a-z0-9]*", "why": "无扩展名的历史构建产物与转储"}
+  ],
+  "build": {
+    "toolchain": "aarch64-linux-gnu binutils（as + ld，静态链接，无 libc，无 C 编译器）",
+    "cmd": "aarch64-linux-gnu-as -o x.o fs/user/vp_int4_attn.S && aarch64-linux-gnu-ld -o vp_int4_attn x.o",
+    "outputs": ["vp_int4_attn：静态 aarch64 ELF（已构建的一份在 deliverables/usage/benchmarks/vp_int4_attn）"]
+  },
+  "run": {
+    "adapter": "gem5-arm",
+    "simulator": "gem5",
+    "mode": "se",
+    "cmd_template": "./build/ARM_glm/gem5.opt --outdir={outdir} configs/example/int4_se.py --binary={binary} --cpu {cpu} --caches 1 {inject}",
+    "params": {"cpu": "o3", "caches": 1, "inject": "（无注入开关 = 纯语义仿真）"},
+    "timeout_s": 600,
+    "note": "O3 必须带 --caches 1；不带任何注入开关时与官方 gem5 逐位一致"
+  },
+  "oracle": {
+    "kind": "exit_code",
+    "spec": "m5 fail 的退出码 = -1073742336（128 字输出低 32 位的和，逐位确定）。护栏不对 = 实现或编译有错，数据作废",
+    "executor": "unspecified",
+    "evidence": "grep 'm5_fail instruction encountered' simout 或 run.log"
+  },
+  "metrics": [
+    {"name": "numCycles", "unit": "cycles", "source": "system.cpu.numCycles", "window": "roi（m5 reset_stats → m5 fail）"},
+    {"name": "simInsts", "unit": "instructions", "source": "simInsts", "window": "roi"}
+  ],
+  "frames": ["F0", "F1"]
+}

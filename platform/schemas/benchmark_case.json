@@ -1,0 +1,67 @@
+{
+  "$id": "benchmark_case",
+  "title": "benchmark 案例清单的一行（cases.jsonl）",
+  "description": "题集一行一例：这道题的输入、判分材料、判分有没有区分度、是不是已经被看过或作答过。输入与判分材料可以指向文件（path），也可以指向数据集记录里的字段（field）。",
+  "type": "object",
+  "required": ["id", "inputs", "hidden"],
+  "properties": {
+    "id": {"type": "string", "minLength": 1},
+    "path": {"type": "string"},
+    "title": {"type": "string"},
+    "kind": {"type": "string"},
+    "categories": {"type": "array", "items": {"type": "string"}},
+    "difficulty": {"type": "string"},
+    "source": {
+      "type": "object",
+      "properties": {
+        "file": {"type": "string"},
+        "line": {"type": "integer"},
+        "dataset_sha256": {"type": "string"}
+      }
+    },
+    "inputs": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "path": {"type": "string"},
+          "field": {"type": "string"},
+          "as": {"type": "string"},
+          "role": {"type": "string"},
+          "repo": {"type": "string"},
+          "commit": {"type": "string"},
+          "note": {"type": "string"}
+        }
+      }
+    },
+    "hidden": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "path": {"type": "string"},
+          "field": {"type": "string"},
+          "role": {"type": "string"},
+          "note": {"type": "string"}
+        }
+      }
+    },
+    "scoring": {
+      "type": "object",
+      "properties": {
+        "status": {"type": "string"},
+        "discrimination": {"type": "string", "enum": ["proven", "weak", "limited", "unknown", "none"]},
+        "evidence": {"type": "string"}
+      }
+    },
+    "exposure": {
+      "type": "object",
+      "properties": {
+        "seen": {"type": "boolean"},
+        "why": {"type": "array", "items": {"type": "string"}},
+        "sources": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "defect": {"type": "string"}
+  }
+}

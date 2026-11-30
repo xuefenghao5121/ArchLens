@@ -82,6 +82,8 @@ POST /api/action                           → 写操作（application/json）
 | `validate` | 真实门禁 | 不会解除已失效/被取代的状态（恢复见下）；内容改过时会换掉旧待签、按当前内容生成新待签 |
 | `approve` / `reject` | 批准/驳回待批决策 | 必须署名 `as`（不能是 `pending-user`）；`approve` 必须带批注 `note`（一句话：核对了什么），回执原样记下；同一条只能处理一次；待签指纹与当前接口卡不一致时 `approve` 拒绝，要求先重新核对 |
 | `rollback` | 回滚当前 Champion | 恢复它取代的旧 Champion；非 Champion 不可回滚 |
+| `bench_check` | 预检一份 benchmark 描述文件 | 只读：校验、归类、案例概况，什么都不写 |
+| `bench_compat` | 立项前预检 | 只读：选了这些 benchmark / 案例 / 流程模板会有哪些提醒，agent 将看到多少输入 |
 | `bench_import` | 导入 benchmark：`{name, kind?, paths[], note?}` | 负载文件哈希入册；题集目录按文件清单入册；写进全局清单；路径须在仓库目录内 |
 | `task_new` | 立项：`{title, goal, benchmarks[], template?, create?, as?, slug?}` | 标题、目标、benchmark 缺一不立；没有成功判据（怎样算完成只由流程模板决定）；写成任务级章程决策，`as` 署名则视为已批，否则待批 |
 | `iter_new` | 开下一轮迭代：`{task, reason, template?, create?, as?}` | `reason` 必填；上一轮须已结束；「仅 benchmark」模板的任务没有下一轮 |
@@ -364,3 +366,22 @@ server.py 不重新实现任何聚合/编排/门禁逻辑，只做 HTTP 面该�
 
 **没有做**：输入集与判分材料的分离（需要人先决定哪些文件算任务输入，以及 shell 级的隔离方式）；
 对拷贝、对没有比较对象的测试，gate 暂不拦截。
+
+### benchmark 契约（2026-11-30）
+
+`wf bench-import --descriptor <benchmark.json>`：校验描述文件（按形态检查必填项）→ 把根目录下的文件按
+`inputs` / `hidden` / `ignored` 归类 → 读案例清单 → 可见输入逐个入册、归类清单与案例清单按内容哈希入册 →
+写登记册。`wf bench-check` 只预检不写；`wf bench-build-cases` 从已知数据集布局生成案例清单
+（`--family cvdp` 或 `rtl-benchls`）。
+
+- 登记册条目新增：`form`、`language`、`descriptor_artifact`、`cases_artifact`、`manifest_artifact`、
+  `cases_count`、`exposed_count`、`defect_count`、`unclassified_count`、`inputs_count`、`hidden_count`、
+  `discrimination`、`oracle`、`has_build/has_run/has_metrics`、`frames`、`warnings`。
+- `GET /api/benchmarks/<name>`：描述文件、归类清单、案例清单与概况。
+- 立项时把 `form`、选中的 `case_ids` 与 `input_set`（归类清单 + 案例清单 + 案例选择 + 冻结时间）写进任务记录。
+  之后清单或数据变了，任务里的这一份不变。
+- 立项提醒（不拦截）：形态 × 模板撑不住的层、已被取代的 benchmark、选中的案例已被看过 / 题目有缺陷 /
+  判分区分度未证实。
+
+**边界**：这一版只登记与展示。判分材料目前 agent 仍可读取；输入隔离与平台侧判分没有做。
+没有描述文件的旧式导入仍可用，登记为「未声明形态」。

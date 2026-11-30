@@ -1,0 +1,128 @@
+{
+  "$id": "benchmark",
+  "title": "benchmark 描述文件（benchmark.json）",
+  "description": "一份 benchmark 是什么、怎么构建、怎么运行、怎么判、哪些对 agent 不可见。与 adapters/<sim>/adapter.yaml 同一约定：仿真器那一侧写五个接口，这一侧写被跑的东西。路径都相对 root，支持通配；按形态的必填项由 platform/tools/bench.py 校验。",
+  "type": "object",
+  "required": ["schema_version", "name", "form", "language", "root", "inputs", "hidden", "oracle"],
+  "properties": {
+    "schema_version": {"const": "1.0"},
+    "name": {"type": "string", "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"},
+    "title": {"type": "string"},
+    "summary": {"type": "string"},
+    "form": {
+      "type": "string",
+      "enum": ["workload", "rtl_issue", "spec_to_rtl", "design_unit"],
+      "description": "workload 跑在 CPU 模型上的负载｜rtl_issue 有缺陷的 RTL｜spec_to_rtl 看规格写 RTL｜design_unit 新设计的单元"
+    },
+    "language": {
+      "type": "string",
+      "enum": ["asm", "c", "cpp", "systemverilog", "verilog", "pycircuit", "text"]
+    },
+    "provenance": {
+      "type": "object",
+      "properties": {
+        "dataset": {"type": "string"},
+        "version": {"type": "string"},
+        "url": {"type": "string"},
+        "license": {"type": "string"},
+        "reference": {"type": "string"}
+      }
+    },
+    "root": {"type": "string", "minLength": 1, "description": "benchmark 根目录，相对仓库根"},
+    "inputs": {
+      "type": "array",
+      "description": "agent 可见的输入。题集可以在这里留空、改在案例清单里逐题声明",
+      "items": {
+        "type": "object",
+        "required": ["path", "role"],
+        "properties": {
+          "path": {"type": "string", "minLength": 1},
+          "role": {"type": "string", "enum": ["spec", "issue", "source", "context", "stimulus", "config", "data"]},
+          "language": {"type": "string"},
+          "note": {"type": "string"}
+        }
+      }
+    },
+    "hidden": {
+      "type": "array",
+      "description": "判分材料：参考答案、补丁、测试、harness、历史作答。agent 不该看到",
+      "items": {
+        "type": "object",
+        "required": ["path", "role"],
+        "properties": {
+          "path": {"type": "string", "minLength": 1},
+          "role": {"type": "string", "enum": ["reference", "patch", "tests", "harness", "expected", "scoring", "prior_solution"]},
+          "note": {"type": "string"}
+        }
+      }
+    },
+    "ignored": {
+      "type": "array",
+      "description": "不参与归类判断的文件（构建产物等），写明为什么",
+      "items": {
+        "type": "object",
+        "required": ["path"],
+        "properties": {"path": {"type": "string", "minLength": 1}, "why": {"type": "string"}}
+      }
+    },
+    "build": {
+      "type": "object",
+      "required": ["cmd"],
+      "properties": {
+        "toolchain": {"type": "string"},
+        "cmd": {"type": "string", "minLength": 1},
+        "outputs": {"type": "array", "items": {"type": "string"}}
+      }
+    },
+    "run": {
+      "type": "object",
+      "required": ["cmd_template"],
+      "properties": {
+        "adapter": {"type": "string"},
+        "simulator": {"type": "string"},
+        "mode": {"type": "string"},
+        "cmd_template": {"type": "string", "minLength": 1},
+        "params": {"type": "object"},
+        "env": {"type": "object"},
+        "timeout_s": {"type": "integer"}
+      }
+    },
+    "oracle": {
+      "type": "object",
+      "required": ["kind", "spec"],
+      "properties": {
+        "kind": {"type": "string", "enum": ["exit_code", "checksum", "equivalence", "hidden_tests", "formal"]},
+        "spec": {"type": "string", "minLength": 1},
+        "executor": {"type": "string", "enum": ["agent", "platform", "unspecified"]},
+        "discrimination": {
+          "type": "string",
+          "enum": ["proven", "weak", "limited", "unknown", "none"],
+          "description": "判分有没有区分度：proven 已证实能区分对错｜weak 弱｜limited 受限｜unknown 未知｜none 无"
+        },
+        "evidence": {"type": "string"}
+      }
+    },
+    "metrics": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "unit", "source"],
+        "properties": {
+          "name": {"type": "string"},
+          "unit": {"type": "string"},
+          "source": {"type": "string"},
+          "window": {"type": "string"}
+        }
+      }
+    },
+    "frames": {"type": "array", "items": {"type": "string", "enum": ["F0", "F1", "F2", "F3"]}},
+    "cases": {
+      "type": "object",
+      "required": ["manifest"],
+      "properties": {
+        "manifest": {"type": "string", "minLength": 1, "description": "案例清单 cases.jsonl，相对本描述文件所在目录"},
+        "count": {"type": "integer"}
+      }
+    }
+  }
+}

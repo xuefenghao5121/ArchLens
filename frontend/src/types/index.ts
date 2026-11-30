@@ -558,11 +558,106 @@ export interface BenchmarkRef {
   uri: string
   registered_at: string
 }
+export type BenchmarkForm = 'workload' | 'rtl_issue' | 'spec_to_rtl' | 'design_unit' | 'undeclared'
+
+/** 一个 benchmark 的登记信息。form=undeclared 表示没有描述文件：agent 看什么、怎么判都没有记录 */
 export interface BenchmarkInfo {
   name: string
   kind: string
   artifact_refs: BenchmarkRef[]
   imported_at: string
+  form: BenchmarkForm
+  language?: string
+  root?: string
+  descriptor_artifact?: string
+  cases_artifact?: string
+  manifest_artifact?: string
+  cases_count?: number
+  exposed_count?: number
+  defect_count?: number
+  unclassified_count?: number
+  inputs_count?: number
+  hidden_count?: number
+  discrimination?: Record<string, number>
+  oracle?: string
+  has_build?: boolean | null
+  has_run?: boolean | null
+  has_metrics?: boolean | null
+  metrics_count?: number
+  frames?: string[]
+  warnings?: string[]
+  superseded_by?: string
+  note?: string
+}
+
+export interface BenchmarkCaseInput {
+  path?: string
+  field?: string
+  as?: string
+  role?: string
+  repo?: string
+  commit?: string
+  note?: string
+}
+
+export interface BenchmarkCase {
+  id: string
+  path?: string
+  title?: string
+  kind?: string
+  categories?: string[]
+  difficulty?: string
+  inputs: BenchmarkCaseInput[]
+  hidden: BenchmarkCaseInput[]
+  scoring?: { status?: string; discrimination?: string; evidence?: string }
+  exposure?: { seen?: boolean; why?: string[]; sources?: string[] }
+  defect?: string
+}
+
+export interface BenchmarkLabels {
+  form: Record<string, string>
+  form_what: Record<string, string>
+  undeclared: string
+  language: Record<string, string>
+  input_role: Record<string, string>
+  hidden_role: Record<string, string>
+  oracle: Record<string, string>
+  discrimination: Record<string, string>
+  layer: Record<string, string>
+}
+
+export interface BenchmarkDetail {
+  benchmark: BenchmarkInfo
+  descriptor: Record<string, unknown> | null
+  classification: { counts: Record<string, number>; file_count: number | null; unclassified: string[]; inputs: Record<string, unknown>[]; hidden: Record<string, unknown>[] }
+  cases: BenchmarkCase[]
+  case_summary: { count: number; seen: number; defect: number; discrimination: Record<string, number>; difficulty: Record<string, number> }
+  labels: BenchmarkLabels
+  isolation: string
+}
+
+export interface BenchmarkCheck {
+  ok: boolean
+  errors: string[]
+  warnings: string[]
+  missing: string[]
+  form?: string
+  counts: Record<string, number>
+  inputs: { path: string; role?: string; size?: number }[]
+  hidden: { path: string; role?: string; size?: number }[]
+  unclassified: string[]
+  case_summary: BenchmarkDetail['case_summary']
+  completeness: { build: boolean | null; run: boolean | null; oracle: string | null; metrics: number | null; missing: string[] }
+}
+
+export interface BenchmarkCompat {
+  benchmarks: {
+    name: string; form: string; language?: string; kind: string; cases_total: number; cases_selected: number
+    cases_seen: number; inputs_selected: number | null; hidden_selected: number | null; unclassified_count: number
+  }[]
+  warnings: string[]
+  labels: BenchmarkLabels
+  isolation: string
 }
 
 // ---- 写操作 ----
@@ -589,7 +684,7 @@ export interface ArtifactContent {
 export type ActionId =
   | 'ask' | 'propose' | 'decide' | 'revise' | 'what_if' | 'validate'
   | 'approve' | 'reject' | 'rollback'
-  | 'bench_import' | 'task_new' | 'iter_new' | 'new_pkg'
+  | 'bench_import' | 'bench_check' | 'bench_compat' | 'task_new' | 'iter_new' | 'new_pkg'
   | 'iter_seal' | 'iter_abort' | 'task_seal'
   | 'brief_out' | 'run_log'
   | 'agent_save' | 'agent_restore'
@@ -632,6 +727,8 @@ export interface ActionRequest {
   create?: boolean
   owner?: string
   paths?: string[]
+  descriptor?: string
+  cases?: Record<string, string[]>
   task?: string
   iteration?: string
   layer?: string

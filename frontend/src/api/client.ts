@@ -4,6 +4,7 @@ import type {
   AgentsConfigResponse,
   ArchivedTasksResponse,
   ArtifactContent,
+  BenchmarkDetail,
   BenchmarkInfo,
   EvolutionState,
   GuideResponse,
@@ -94,6 +95,11 @@ export const api = {
   evoState: () => get<EvolutionState>('/api/evo-state'),
 
   benchmarks: () => get<BenchmarkInfo[]>('/api/benchmarks'),
+  benchmark: (name: string) => get<BenchmarkDetail>(`/api/benchmarks/${encodeURIComponent(name)}`),
+  benchCheck: (descriptor: string) =>
+    post<ActionResponse>('/api/action', { action: 'bench_check', descriptor }),
+  benchCompat: (benchmarks: string[], template: string, cases?: Record<string, string[]>) =>
+    post<ActionResponse>('/api/action', { action: 'bench_compat', benchmarks, template, cases }),
 
   archivedTasks: () => get<ArchivedTasksResponse>('/api/archived-tasks'),
 
