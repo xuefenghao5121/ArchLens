@@ -507,6 +507,7 @@ CVDP_DEFECTS = {
     "cvdp_agentic_elevator_control_0004": "判分器在施加激励前崩溃（int(None)）",
     "cvdp_copilot_scrambler_0001": "期望序列不可由任何 16 位 LFSR 实现，判分器不给时钟/复位",
     "cvdp_agentic_queue_0001": "规格未定义 DBITS 默认值与 full 条件；隐藏 harness 直接赋 32 位常量，且在 depth=4 只写 3 个元素时要求 full_o=1。默认 DBITS=8 会越界；改 32 后仍在 full 判据失败",
+    "cvdp_agentic_prbs_0001": "官方参考解（patch）为空；顺序测试在 1 拍延迟下喂 scrambled_data[i+1] 却按 data_out==i 比较（应为 i+1），任何符合规格的实现都会因断言期望错位而失败；且 cvdp_runner 未执行 test_runner 的参数化，实际按默认 WIDTH=16 运行",
 }
 CVDP_FILES = (("agentic", "cvdp_v1.1.0_agentic_code_generation_no_commercial.jsonl", "cvdp_agentic_"),
               ("non_agentic", "cvdp_v1.1.0_nonagentic_code_generation_no_commercial.jsonl", "cvdp_copilot_"))

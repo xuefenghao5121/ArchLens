@@ -46,6 +46,9 @@ DEFAULT_CONFIG = {
     "api_key": "",
     "max_turns": 40,
     "command_timeout_s": 180,
+    # 单次模型调用的读超时；端点假死时不能无限等，重试才有机会生效
+    "api_timeout_s": 180,
+    "api_retries": 3,
     "max_output_chars": 20000,
     # v1=通用工具循环；langgraph=L1–L8 分层领域工具
     "engine": "v1",
@@ -325,7 +328,7 @@ def _run_tool(job, name, args, cfg):
     return {"error": f"未知工具：{name}"}
 
 
-def _chat(cfg, messages, tools=None, tool_choice=None):
+def _chat(cfg, messages, tools=None, tool_choice=None, on_retry=None):
     url = cfg["base_url"].rstrip("/") + "/chat/completions"
     tool_list = TOOLS if tools is None else tools
     body = {"model": cfg["model"], "messages": messages, "temperature": 0.2}
@@ -339,10 +342,11 @@ def _chat(cfg, messages, tools=None, tool_choice=None):
                  "Authorization": f"Bearer {cfg['api_key']}"})
     # 评测时模型端点偶发读超时；一次超时不应把整轮样本判成 agent 失败。
     attempts = max(1, int(cfg.get("api_retries") or os.environ.get("RUNTIME_API_RETRIES") or 3))
+    timeout = max(10, int(cfg.get("api_timeout_s") or os.environ.get("RUNTIME_API_TIMEOUT_S") or 180))
     last = None
     for attempt in range(1, attempts + 1):
         try:
-            with urllib.request.urlopen(req, timeout=300) as resp:
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
             msg = (data.get("choices") or [{}])[0].get("message") or {}
             if not msg:
@@ -357,6 +361,11 @@ def _chat(cfg, messages, tools=None, tool_choice=None):
             last = f"{type(e).__name__}: {getattr(e, 'reason', e)}"
             if attempt >= attempts:
                 raise RuntimeError(f"模型接口连续 {attempts} 次失败：{last}")
+        if on_retry:
+            try:
+                on_retry(attempt, attempts, last)
+            except Exception:  # noqa: BLE001 - 追踪失败不能反过来打断模型调用
+                pass
         time.sleep(min(8, 2 ** attempt))
     raise RuntimeError(f"模型接口连续 {attempts} 次失败：{last}")
 
@@ -369,6 +378,8 @@ def _run_agent(job, cfg):
     system = _agent_prompt(w, env, max_turns)
     messages = [{"role": "system", "content": system},
                 {"role": "user", "content": "现在开始这一层。先看简报与上游卡片，再动手。"}]
+    on_retry = lambda attempt, total, error: _log(
+        job, "api_retry", attempt=attempt, of=total, error=error)
     started = time.time()
     for turn in range(1, max_turns + 1):
         if MANAGER.stop:
@@ -388,9 +399,10 @@ def _run_agent(job, cfg):
                              "最后一步：不要再调用其他工具。用一段话总结你做了什么、改了什么、跑了什么核对、"
                              "还有什么没解决；然后调用 finish。"})
             msg = _chat(cfg, messages, tools=[TOOLS[-1]],
-                        tool_choice={"type": "function", "function": {"name": "finish"}})
+                        tool_choice={"type": "function", "function": {"name": "finish"}},
+                        on_retry=on_retry)
         else:
-            msg = _chat(cfg, messages)
+            msg = _chat(cfg, messages, on_retry=on_retry)
         content = msg.get("content") or ""
         calls = msg.get("tool_calls") or []
         if content:

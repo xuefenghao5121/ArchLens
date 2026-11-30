@@ -1096,17 +1096,21 @@ def _build_graph(job, cfg, w, max_steps):
         if saved_chars:
             v1._log(job, "context_compacted", saved_chars=saved_chars,
                     messages=len(messages))
+        on_retry = lambda attempt, total, error: v1._log(
+            job, "api_retry", attempt=attempt, of=total, error=error)
         if final:
             v1._log(job, "budget_final", turn=step)
             messages.append({"role": "user", "content":
                              "最后一步：不要再调用其他工具。总结做了什么、改了什么、跑了什么核对、"
                              "还差什么，然后调用 finish。"})
             msg = v1._chat(cfg, messages, tools=[FINISH_TOOL],
-                           tool_choice={"type": "function", "function": {"name": "finish"}})
+                           tool_choice={"type": "function", "function": {"name": "finish"}},
+                           on_retry=on_retry)
         else:
             msg = v1._chat(cfg, messages, tools=_tool_schemas(job["layer"]),
-                           tool_choice=force) if force else \
-                v1._chat(cfg, messages, tools=_tool_schemas(job["layer"]))
+                           tool_choice=force, on_retry=on_retry) if force else \
+                v1._chat(cfg, messages, tools=_tool_schemas(job["layer"]),
+                         on_retry=on_retry)
         content = msg.get("content") or ""
         calls = msg.get("tool_calls") or []
         if content:
@@ -1172,7 +1176,9 @@ def _build_graph(job, cfg, w, max_steps):
                                 "请只输出 1–2 句自然语言思考：你观察到什么、下一步做什么。"
                                 "这是思考阶段，不要输出工具调用、函数名、参数、代码或 XML/JSON。"})
         try:
-            msg = v1._chat(cfg, prompt_messages, tools=[])
+            msg = v1._chat(cfg, prompt_messages, tools=[],
+                           on_retry=lambda attempt, total, error: v1._log(
+                               job, "api_retry", attempt=attempt, of=total, error=error))
             text = _clean_thought(msg.get("content") or "")
         except Exception as e:  # noqa: BLE001
             v1._log(job, "thought_error", error=f"{type(e).__name__}: {e}")
