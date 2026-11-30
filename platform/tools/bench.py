@@ -506,6 +506,7 @@ CVDP_DEFECTS = {
     "cvdp_agentic_digital_stopwatch_0001": "context 为空但 prompt 引用 docs/ 规格文件",
     "cvdp_agentic_elevator_control_0004": "判分器在施加激励前崩溃（int(None)）",
     "cvdp_copilot_scrambler_0001": "期望序列不可由任何 16 位 LFSR 实现，判分器不给时钟/复位",
+    "cvdp_agentic_queue_0001": "规格未定义 DBITS 默认值与 full 条件；隐藏 harness 直接赋 32 位常量，且在 depth=4 只写 3 个元素时要求 full_o=1。默认 DBITS=8 会越界；改 32 后仍在 full 判据失败",
 }
 CVDP_FILES = (("agentic", "cvdp_v1.1.0_agentic_code_generation_no_commercial.jsonl", "cvdp_agentic_"),
               ("non_agentic", "cvdp_v1.1.0_nonagentic_code_generation_no_commercial.jsonl", "cvdp_copilot_"))

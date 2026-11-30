@@ -735,7 +735,7 @@ class WF:
         return load_json(p)
 
     # ---------- 门禁（§6） ----------
-    def gate(self, ref, verbose=True, dry_run=False, override=""):
+    def gate(self, ref, verbose=True, dry_run=False, override="", platform_bench=True):
         """门禁。dry_run=True 只评估不落库；override=署名 时允许解除包自身的
         invalidated/superseded（须由调用方先写入带理由的 override 决策，v2.2 §5.3）。"""
         env_path, env = self.resolve_pkg(ref)
@@ -873,7 +873,16 @@ class WF:
                 needs_decision = True
                 warns.append(f"层 {layer} 需要人签字：还没有人签（或内容改过之后要重签）")
 
-        # 7. 测试证据充分性
+        # 7. 平台侧判分：CVDP 这类 oracle.executor=platform 的 benchmark 必须有一条平台跑出的结果
+        pbench = _platform_benchmark_for(self, env) if platform_bench else None
+        if pbench:
+            source_results = [results[r] for r in v.get("test_result_refs", []) if r in results
+                              and results[r].get("source") == "platform-benchmark"]
+            if not source_results:
+                blocks.append(f"benchmark: {pbench['benchmark']['name']} 需要平台侧判分，但还没有平台跑出的测试结果")
+            elif any(r.get("verdict") != "pass" for r in source_results):
+                blocks.append(f"benchmark: {pbench['benchmark']['name']} 平台侧判分未通过")
+        # 7b. 测试证据充分性
         if layer in REQUIRES_TEST_EVIDENCE:
             res_refs = v.get("test_result_refs", [])
             ok = [r for r in res_refs if r in results and results[r]["verdict"] == "pass"]
@@ -2146,7 +2155,7 @@ def interface_hash(env):
 
 
 CONTENT_HASH_KIND = "content-v2"
-_PLATFORM_ARTIFACT_ROLES = {"layer-report", "layer-contract", "layer-delivery-machine"}
+_PLATFORM_ARTIFACT_ROLES = {"layer-report", "layer-contract", "layer-delivery-machine", "benchmark-score"}
 
 
 def content_hash(env):
@@ -3352,6 +3361,166 @@ def _generic_layer_report_markdown(w, env):
     lines += ["", "---", "本报告由平台根据本包 payload、接口卡与登记证据确定性生成；"
               "内容以包内原始记录为准。"]
     return "\n".join(lines) + "\n"
+
+
+def _artifact_path(w, aid):
+    rec = w.artifacts().get(aid or "") or {}
+    for key in ("relpath", "store_path", "uri"):
+        raw = rec.get(key)
+        if not raw:
+            continue
+        p = Path(raw)
+        if not p.is_absolute():
+            p = w.root / p
+        if p.is_file():
+            return p
+    return None
+
+
+def _platform_benchmark_for(w, env):
+    """本包所属任务里，是否有 benchmark 声明 oracle.executor=platform。"""
+    task, _ = w.iteration_of(env)
+    if not task:
+        return None
+    registry = w.benchmarks()
+    for b in task.get("benchmarks") or []:
+        rec = registry.get(b.get("name")) or {}
+        desc = None
+        p = _artifact_path(w, rec.get("descriptor_artifact"))
+        if p:
+            try:
+                desc = json.loads(p.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                desc = None
+        if (desc or {}).get("oracle", {}).get("executor") == "platform":
+            return {"benchmark": rec, "descriptor": desc, "entry": b}
+    return None
+
+
+def _cvdp_case_record(w, case_id):
+    data = w.root / "benchmarks" / "cvdp-data"
+    for fname in ("cvdp_v1.1.0_agentic_code_generation_no_commercial.jsonl",
+                  "cvdp_v1.1.0_nonagentic_code_generation_no_commercial.jsonl"):
+        p = data / fname
+        if not p.is_file():
+            continue
+        for line in p.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            try:
+                r = json.loads(line)
+            except ValueError:
+                continue
+            if r.get("id") == case_id:
+                return r
+    return None
+
+
+def _cvdp_target(r):
+    """CVDP 解法应该写到的相对路径；agentic 用 patch 键，非 agentic 用 VERILOG_SOURCES。"""
+    patch = r.get("patch") if isinstance(r.get("patch"), dict) else {}
+    if patch:
+        return sorted(patch)[0]
+    env = (r.get("harness") or {}).get("src/.env", "")
+    for line in env.splitlines():
+        k, _, v = line.partition("=")
+        if k.strip() == "VERILOG_SOURCES":
+            return v.strip().replace("/code/", "")
+    return ""
+
+
+def ensure_benchmark_score(w, ref, by=""):
+    """平台侧判分：对声明 oracle.executor=platform 的 benchmark，用隐藏 harness 跑本包交付。
+
+    只由平台运行时在 agent 收工后调用；agent 的工具面没有这个入口，不能自己触发。
+    """
+    env_path, env = w.resolve_pkg(ref)
+    layer = env["identity"]["layer_id"]
+    if layer != "L5":
+        return None
+    pb = _platform_benchmark_for(w, env)
+    if not pb:
+        return None
+    entry = pb["entry"]
+    cases = list(entry.get("case_ids") or [])
+    if not cases:
+        return None
+    case_id = cases[0]
+    rec = _cvdp_case_record(w, case_id)
+    if not rec:
+        raise RuntimeError(f"CVDP 案例记录不存在：{case_id}")
+    target = _cvdp_target(rec)
+    if not target:
+        raise RuntimeError(f"CVDP 案例没有目标路径：{case_id}")
+    mods = (env.get("payload") or {}).get("rtl_modules") or []
+    source = _artifact_path(w, (mods[0] or {}).get("source_artifact")) if mods else None
+    if not source or not source.is_file():
+        raise RuntimeError("L5 没有可判分的 RTL 工件（payload.rtl_modules[0].source_artifact）")
+    work = Path(tempfile.mkdtemp(prefix=f"bench-score-{case_id[:20]}-"))
+    try:
+        dst = work / target
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(source, dst)
+        runner = w.root / "benchmarks" / "cvdp-data" / "cvdp_runner.py"
+        py = w.root / ".venv-runtime" / "bin" / "python"
+        py = py if py.exists() else Path(sys.executable)
+        if isinstance(rec.get("input"), dict) and not isinstance(rec.get("context"), dict):
+            # 非 agentic：单文件解法，run --problem --solution
+            cmd = [str(py), str(runner), "run", "--problem", case_id, "--solution", str(dst)]
+        else:
+            cmd = [str(py), str(runner), "run-agentic", "--problem", case_id, "--solution-dir", str(work)]
+        p = subprocess.run(cmd, cwd=str(w.root), text=True, capture_output=True, timeout=600)
+        out = (p.stdout or "") + ("\n" + p.stderr if p.stderr else "")
+        verdict = "pass" if p.returncode == 0 else "fail"
+        log_dir = w.root / "designs" / env["identity"]["package_id"]
+        log_dir.mkdir(parents=True, exist_ok=True)
+        log_path = log_dir / "benchmark-score.log"
+        log_path.write_text(out[-20000:], encoding="utf-8")
+        art = w.register_artifact(str(log_path), artifact_type="log",
+                                  note=f"平台侧 CVDP 判分：{case_id}",
+                                  role="benchmark-score", agent=by or "平台运行时")
+        env2 = w.resolve_pkg(ref)[1]
+        defn = {
+            "test_id": f"TST-{datetime.now().strftime('%Y%m%d')}-{uuid.uuid4().hex[:4]}",
+            "schema_version": "2.0", "title": f"平台侧 CVDP 隐藏判分：{case_id}",
+            "layer_id": "L5", "proposition": f"{case_id} 的隐藏 harness 全部通过",
+            "metric": "cvdp_runner exit status", "predicted_direction": "PASS",
+            "failure_condition": "FAIL", "validity_scope": f"CVDP {case_id} 隐藏 harness",
+            "strength": "V2", "package_ref": env["identity"]["package_id"],
+            "comparison": {"under_test": str(source), "reference": "CVDP hidden harness",
+                           "stimulus": "隐藏 cocotb + Verilator 测试"},
+            "control": "官方隐藏 harness；agent 不可见",
+            "intervention": "agent 交付的目标 RTL",
+            "source": "platform-benchmark",
+        }
+        td = w.add_test_def(defn)
+        run_id = f"RUN-{datetime.now().strftime('%Y%m%d')}-{uuid.uuid4().hex[:4]}"
+        w.add_run({"run_id": run_id, "test_ref": td["test_id"], "run_status": "completed",
+                   "environment_hash": "cvdp_runner/cocotb+verilator", "started_at": now(),
+                   "executor": "platform-benchmark", "raw_result_artifact": art["artifact_id"],
+                   "package_ref": env["identity"]["package_id"],
+                   "artifact_hashes": _current_artifact_hashes(env2)})
+        res_id = f"RES-{datetime.now().strftime('%Y%m%d')}-{uuid.uuid4().hex[:4]}"
+        w.add_result({"result_id": res_id, "run_ref": run_id, "verdict": verdict,
+                      "source": "platform-benchmark", "notes": out[-1200:]})
+        w.add_edge_safe(run_id, td["test_id"], "derived_from", agent=by or "平台运行时")
+        w.add_edge_safe(res_id, run_id, "derived_from", agent=by or "平台运行时")
+        def _attach(e):
+            arts = e.setdefault("artifacts", [])
+            if not any(a.get("artifact_id") == art["artifact_id"] for a in arts):
+                arts.append({"artifact_id": art["artifact_id"], "artifact_type": "log",
+                             "content_hash": art.get("content_hash", ""),
+                             "uri": art.get("relpath", ""), "role": "benchmark-score"})
+            for k, x in (("test_definition_refs", td["test_id"]), ("test_run_refs", run_id),
+                         ("test_result_refs", res_id)):
+                refs = e["validation"].setdefault(k, [])
+                if x not in refs:
+                    refs.append(x)
+        w.update_envelope(env_path, _attach, agent=by or "平台运行时")
+        return {"case_id": case_id, "verdict": verdict, "test_id": td["test_id"],
+                "run_id": run_id, "result_id": res_id, "log": str(log_path)}
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
 
 
 def ensure_layer_report(w, ref, by=""):

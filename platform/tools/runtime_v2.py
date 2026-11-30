@@ -886,7 +886,8 @@ def _tool_interface(job, args, w):
 
 
 def _tool_gate(job, args, w):
-    verdict, report = w.gate(job["package_id"], verbose=False)
+    # agent 自检不触发平台侧隐藏判分；平台在收工后单独跑 ensure_benchmark_score 并重新 gate
+    verdict, report = w.gate(job["package_id"], verbose=False, platform_bench=False)
     return {"verdict": verdict, "blocks": (report or {}).get("blocks", []),
             "warns": (report or {}).get("warns", [])}
 

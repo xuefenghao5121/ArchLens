@@ -13,35 +13,116 @@
   },
   "root": "benchmarks/cvdp-data",
   "inputs": [
-    {"path": "blind_packets", "role": "context", "note": "已生成的盲测包（5 题）：TASK.md、context、DEPLOY.txt"},
-    {"path": "agentic_packets", "role": "context", "note": "已生成的 agentic 包（2 题）：TASK.md、mini-repo、DEPLOY.txt"}
+    {
+      "path": "blind_packets",
+      "role": "context",
+      "note": "已生成的盲测包（5 题）：TASK.md、context、DEPLOY.txt"
+    },
+    {
+      "path": "agentic_packets",
+      "role": "context",
+      "note": "已生成的 agentic 包（2 题）：TASK.md、mini-repo、DEPLOY.txt"
+    },
+    {
+      "path": "eval_packets",
+      "role": "context",
+      "note": "评测用可见包：TASK.md + mini-repo + DEPLOY.txt，不含 harness/patch"
+    }
   ],
   "hidden": [
-    {"path": "cvdp_v1.1.0_*.jsonl", "role": "scoring", "note": "题目记录整份文件：每条记录同时含输入字段与 harness、patch、output。agent 只该拿到输入字段——逐题的划分见案例清单"},
-    {"path": "cvdp_runner.py", "role": "harness", "note": "本地评估管道：cocotb 2.1.0 + Verilator 5.050"},
-    {"path": "solutions", "role": "prior_solution", "note": "非 agentic 题的历史解答"},
-    {"path": "solutions_agentic", "role": "prior_solution", "note": "agentic 题的历史解答目录"},
-    {"path": "own_tb*", "role": "prior_solution", "note": "历史自建测试"},
-    {"path": "scratch*", "role": "prior_solution", "note": "历史草稿"},
-    {"path": "work_*", "role": "prior_solution", "note": "历史工作目录"},
-    {"path": "obj_*", "role": "prior_solution", "note": "历史构建产物"},
-    {"path": "results", "role": "scoring", "note": "历史评测结果"},
-    {"path": "CVDP-CALIBRATION-REPORT.md", "role": "scoring", "note": "标定报告：成绩、失败分析、题目缺陷清单"},
-    {"path": "AB_RESUME.md", "role": "scoring", "note": "A/B 实验记录"},
-    {"path": "CASELAW-*", "role": "scoring", "note": "判例与验证集设计"}
+    {
+      "path": "cvdp_v1.1.0_*.jsonl",
+      "role": "scoring",
+      "note": "题目记录整份文件：每条记录同时含输入字段与 harness、patch、output。agent 只该拿到输入字段——逐题的划分见案例清单"
+    },
+    {
+      "path": "cvdp_runner.py",
+      "role": "harness",
+      "note": "本地评估管道：cocotb 2.1.0 + Verilator 5.050"
+    },
+    {
+      "path": "solutions",
+      "role": "prior_solution",
+      "note": "非 agentic 题的历史解答"
+    },
+    {
+      "path": "solutions_agentic",
+      "role": "prior_solution",
+      "note": "agentic 题的历史解答目录"
+    },
+    {
+      "path": "own_tb*",
+      "role": "prior_solution",
+      "note": "历史自建测试"
+    },
+    {
+      "path": "scratch*",
+      "role": "prior_solution",
+      "note": "历史草稿"
+    },
+    {
+      "path": "work_*",
+      "role": "prior_solution",
+      "note": "历史工作目录"
+    },
+    {
+      "path": "obj_*",
+      "role": "prior_solution",
+      "note": "历史构建产物"
+    },
+    {
+      "path": "results",
+      "role": "scoring",
+      "note": "历史评测结果"
+    },
+    {
+      "path": "CVDP-CALIBRATION-REPORT.md",
+      "role": "scoring",
+      "note": "标定报告：成绩、失败分析、题目缺陷清单"
+    },
+    {
+      "path": "AB_RESUME.md",
+      "role": "scoring",
+      "note": "A/B 实验记录"
+    },
+    {
+      "path": "CASELAW-*",
+      "role": "scoring",
+      "note": "判例与验证集设计"
+    }
   ],
   "ignored": [
-    {"path": "__pycache__", "why": "Python 缓存"},
-    {"path": "make_*", "why": "打包脚本（只说明盲测包怎么生成）"},
-    {"path": "analyze_blind.py", "why": "汇总脚本"},
-    {"path": "batch_*.json", "why": "登记用元数据：哪些题参与过哪个批次"},
-    {"path": "holdout_*.json", "why": "登记用元数据：留出集"},
-    {"path": "val_*.json", "why": "登记用元数据：验证集"}
+    {
+      "path": "__pycache__",
+      "why": "Python 缓存"
+    },
+    {
+      "path": "make_*",
+      "why": "打包脚本（只说明盲测包怎么生成）"
+    },
+    {
+      "path": "analyze_blind.py",
+      "why": "汇总脚本"
+    },
+    {
+      "path": "batch_*.json",
+      "why": "登记用元数据：哪些题参与过哪个批次"
+    },
+    {
+      "path": "holdout_*.json",
+      "why": "登记用元数据：留出集"
+    },
+    {
+      "path": "val_*.json",
+      "why": "登记用元数据：验证集"
+    }
   ],
   "build": {
     "toolchain": "Verilator 5.050 + cocotb 2.1.0（替换原生 Icarus/Docker；-Wno-fatal 对齐源仿真器的警告语义）",
     "cmd": "python3 benchmarks/cvdp-data/cvdp_runner.py run --problem <题号> --solution <解法文件>（agentic 题：run-agentic --problem <题号> --solution-dir <目录>）",
-    "outputs": ["测试通过与失败；这条命令由判分方运行，agent 不该运行"]
+    "outputs": [
+      "测试通过与失败；这条命令由判分方运行，agent 不该运行"
+    ]
   },
   "run": {
     "simulator": "verilator",
@@ -53,9 +134,14 @@
   "oracle": {
     "kind": "hidden_tests",
     "spec": "隐藏的 cocotb + Verilator 测试全部通过。官方协议：模型不能看到测试 harness",
-    "executor": "unspecified",
-    "evidence": "benchmarks/cvdp-data/cvdp_runner.py"
+    "executor": "platform",
+    "evidence": "benchmarks/cvdp-data/cvdp_runner.py；平台在 L5 收工后自动执行 run-agentic，agent 工具面不暴露"
   },
-  "frames": ["F2"],
-  "cases": {"manifest": "cases.jsonl", "count": 394}
+  "frames": [
+    "F2"
+  ],
+  "cases": {
+    "manifest": "cases.jsonl",
+    "count": 394
+  }
 }

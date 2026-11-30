@@ -337,18 +337,28 @@ def _chat(cfg, messages, tools=None, tool_choice=None):
         url, data=json.dumps(body, ensure_ascii=False).encode("utf-8"),
         headers={"Content-Type": "application/json",
                  "Authorization": f"Bearer {cfg['api_key']}"})
-    try:
-        with urllib.request.urlopen(req, timeout=300) as resp:
-            data = json.loads(resp.read().decode("utf-8"))
-    except urllib.error.HTTPError as e:
-        detail = e.read().decode("utf-8", errors="replace")[:800]
-        raise RuntimeError(f"模型接口 HTTP {e.code}：{detail}")
-    except urllib.error.URLError as e:
-        raise RuntimeError(f"模型接口连不上：{e.reason}")
-    msg = (data.get("choices") or [{}])[0].get("message") or {}
-    if not msg:
-        raise RuntimeError(f"模型返回里没有 message：{str(data)[:500]}")
-    return msg
+    # 评测时模型端点偶发读超时；一次超时不应把整轮样本判成 agent 失败。
+    attempts = max(1, int(cfg.get("api_retries") or os.environ.get("RUNTIME_API_RETRIES") or 3))
+    last = None
+    for attempt in range(1, attempts + 1):
+        try:
+            with urllib.request.urlopen(req, timeout=300) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            msg = (data.get("choices") or [{}])[0].get("message") or {}
+            if not msg:
+                raise RuntimeError(f"模型返回里没有 message：{str(data)[:500]}")
+            return msg
+        except urllib.error.HTTPError as e:
+            detail = e.read().decode("utf-8", errors="replace")[:800]
+            last = f"HTTP {e.code}：{detail}"
+            if e.code not in (429, 500, 502, 503, 504) or attempt >= attempts:
+                raise RuntimeError(f"模型接口 {last}")
+        except (TimeoutError, urllib.error.URLError) as e:
+            last = f"{type(e).__name__}: {getattr(e, 'reason', e)}"
+            if attempt >= attempts:
+                raise RuntimeError(f"模型接口连续 {attempts} 次失败：{last}")
+        time.sleep(min(8, 2 ** attempt))
+    raise RuntimeError(f"模型接口连续 {attempts} 次失败：{last}")
 
 
 def _run_agent(job, cfg):
@@ -524,6 +534,16 @@ class JobManager:
                 if result == "stopped":
                     job["status"] = "stopped"
                     break
+                if job.get("layer") == "L5":
+                    try:
+                        bs = wf.ensure_benchmark_score(wf.WF(wf.default_root()), current,
+                                                       by=job.get("agent", "") or "平台运行时")
+                        if bs:
+                            _log(job, "benchmark_score", package_id=current, case_id=bs.get("case_id", ""),
+                                 verdict=bs.get("verdict", ""), result_id=bs.get("result_id", ""),
+                                 log=bs.get("log", ""))
+                    except Exception as e:  # noqa: BLE001
+                        _log(job, "benchmark_score_error", error=f"{type(e).__name__}: {e}")
                 if job.get("layer") in ("L2", "L3", "L4", "L5", "L6", "L7", "L8"):
                     try:
                         lr = wf.ensure_layer_report(wf.WF(wf.default_root()), current,
