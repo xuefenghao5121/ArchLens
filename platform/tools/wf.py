@@ -6044,6 +6044,8 @@ def cmd_task_new(w, args):
             w, DEFAULT_NAMESPACE, template, intent=statement, owner=args.owner,
             iteration_id=task["iterations"][0]["iteration_id"], task_id=task_id,
             tag=f"{slug}-i1", agent=args.agent)
+        # 任务记录里要能直接列出这一轮的包，而不是只靠 provenance 反查
+        task["iterations"][0]["package_ids"] = list(created)
     w.save_task(task)
     print(f"已立项：{task_id}（{status}）—— {title}")
     print(f"目标（不变量）：{statement}")
@@ -6254,6 +6256,8 @@ def cmd_iter_new(w, args):
             w, task.get("namespace"), template, intent=reason, owner=args.owner,
             iteration_id=it["iteration_id"], task_id=task["task_id"],
             tag=f"{slug}-i{seq}", agent=args.agent)
+        it["package_ids"] = list(created)
+        w.save_task(task)
     print(f"已开 {it['iteration_id']}（{status}）：{reason}")
     print(f"  开迭代决策：{rec['decision_id']}" + (f"（已签：{signer}）" if signer
                                                 else f"（待批：wf approve {rec['decision_id']} --as <署名> --note <核对了什么>）"))
