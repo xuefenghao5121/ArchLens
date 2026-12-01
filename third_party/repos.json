@@ -1,0 +1,57 @@
+{
+  "schema_version": "1.0",
+  "description": "第三方依赖清单：只记录上游仓库、固定版本/提交、许可证、安装位置与安装方式；源码与二进制不入库。scripts/bootstrap_third_party.sh 按这份清单安装。",
+  "repos": {
+    "gem5": {
+      "url": "https://github.com/gem5/gem5",
+      "version": "v26.0.0.0",
+      "commit": "fed0e07e930fecf1e73dce94dd44e69a5bf70c46",
+      "license": "BSD-3-Clause",
+      "path": "src/gem5",
+      "install": "git clone --filter=blob:none; git checkout <commit>; build with scons",
+      "build": "source env/toolchain.sh && cd src/gem5 && scons build/ARM_glm/gem5.opt -j$(nproc)",
+      "note": "本地 ARM_glm 扩展是研究补丁，不在公开仓库；公共部署先用上游默认 build/ARM/gem5.opt，再按你自己的领域补丁构建。"
+    },
+    "verilator": {
+      "url": "https://github.com/verilator/verilator",
+      "version": "v5.050",
+      "commit": "",
+      "license": "LGPL-3.0-only OR Artistic-2.0",
+      "path": "toolchain/verilator",
+      "install": "download the v5.050 source archive, or clone and checkout the v5.050 tag; autoconf && ./configure --prefix=<path> && make -j",
+      "build": "autoconf && ./configure --prefix=\"$PWD\" && make -j$(nproc)",
+      "note": "版本必须与 env/manifest.lock 对齐；gem5 SimObject 与 Verilator .so 需同一编译器族。"
+    },
+    "pycircuit": {
+      "url": "local",
+      "version": "6.1.0",
+      "commit": "",
+      "license": "see vendor wheel/manifest",
+      "path": "toolchain/pycircuit-sdk",
+      "install": "place the vendor wheel and SDK mirror in toolchain/downloads/, then follow env/manifest.lock",
+      "build": "",
+      "note": "供应商 SDK，不是公开仓库；没有授权文件时不要尝试从公网下载。"
+    },
+    "cvdp": {
+      "url": "https://github.com/NVlabs/cvdp_benchmark",
+      "dataset": "https://huggingface.co/datasets/nvidia/cvdp-benchmark-dataset",
+      "version": "v1.1.0",
+      "commit": "",
+      "license": "see upstream repository and dataset card",
+      "path": "benchmarks/cvdp-data",
+      "install": "clone the benchmark repo; download the dataset JSONL/agentic packets into benchmarks/cvdp-data",
+      "build": "",
+      "note": "CVDP 数据集体积大且有自己的许可证；只按上游条款下载。"
+    },
+    "qemu": {
+      "url": "https://gitlab.com/qemu-project/qemu",
+      "version": "11.1.3",
+      "commit": "",
+      "license": "GPL-2.0-or-later",
+      "path": "fs/build/qemu-11.1.3",
+      "install": "optional functional reference (aarch64 linux-user); build separately",
+      "build": "./configure --target-list=aarch64-linux-user && make -j$(nproc)",
+      "note": "只有需要功能裁判（非周期）时安装。"
+    }
+  }
+}

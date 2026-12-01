@@ -130,21 +130,30 @@ python3 -m venv --system-site-packages .venv-runtime
 v2 对 L1–L8 全部生效；v1 始终保留。L1 没有通用 bash/仓库读，L2/L5/L6/L7 按层开放受控命令与 `designs` 写入，
 L3/L4/L8 以结构化写入为主；每层都有显式 ReAct 回路（Thought → Action → Observation）。
 
-### 7. 可选：benchmark 数据与仿真工具链
+### 7. 可选：第三方依赖与仿真工具链
 
-仓库只发布平台，不包含第三方数据集、仿真器源码和工具链（见 `.gitignore` 与文末「这个仓库里没有什么」）。
-要用 CVDP：
+第三方源码和二进制不直接入库（体积、许可证、本地补丁都会让 vendoring 变差）。仓库提供的是
+**固定版本的依赖清单** `third_party/repos.json` 和安装脚本 `scripts/bootstrap_third_party.sh`；
+源码落到 `.gitignore` 的 `src/`、`toolchain/`、`benchmarks/`。
 
-1. 把 CVDP 数据集放到 `benchmarks/cvdp-data/`（至少需要 `cvdp_v1.1.0_agentic_code_generation_no_commercial.jsonl`、
-   对应的 `eval_packets/` 或 `harness` 数据，以及 `cvdp_runner.py` 需要的依赖）；
-2. 预检描述文件：
-   ```bash
-   python3 platform/tools/wf.py bench-check --descriptor platform/benchmarks/cvdp/benchmark.json
-   ```
-3. 没有数据集时，`bench-check` 会报找不到文件；这不影响 `wf guide` / `selftest` / 平台启动。
+```bash
+scripts/bootstrap_third_party.sh --list       # 看依赖、版本、许可证、安装位置
+scripts/bootstrap_third_party.sh --env        # 生成可移植的 toolchain/env.sh
+scripts/bootstrap_third_party.sh --gem5       # clone gem5 到 src/gem5（固定提交），不自动构建
+scripts/bootstrap_third_party.sh --verilator --build-verilator
+scripts/bootstrap_third_party.sh --cvdp       # clone CVDP benchmark；数据集按上游许可另下
+```
 
-要跑 RTL 或 gem5 实验，还需要在 `toolchain/` 下提供工具链并在 `toolchain/env.sh` 里导出路径；运行时
-`run_command` 会自动 source 这个文件。没有它时，agent 只能使用系统 PATH 里已有的工具。
+- **gem5**：固定到 `env/manifest.lock` 的提交；公开仓库不包含研究用的 `ARM_glm` 补丁，公共部署先用上游
+  `build/ARM/gem5.opt`。
+- **Verilator**：固定 `v5.050`，脚本可下载源码并按需构建到 `toolchain/verilator`。
+- **pyCircuit SDK**：供应商产物，不是公开仓库；把授权得到的 wheel/mirror 放到 `toolchain/downloads/`，
+  按 `env/manifest.lock` 安装。
+- **CVDP**：clone benchmark 仓库后，还需按数据卡/许可证下载 JSONL 与 agentic packets 到
+  `benchmarks/cvdp-data/`；没有数据时 `bench-check` 会报找不到文件，不影响平台启动。
+
+`toolchain/env.sh` 由脚本生成，路径相对仓库根，不再写死某台机器。运行时 `run_command` 会自动 source 它；
+没有工具链时，agent 只能使用系统 PATH 里已有的工具。
 
 ### 8. 英文模式
 
@@ -212,6 +221,8 @@ frontend/         React 界面（src/i18n/ 为页面级中英文文案）
 adapters/         仿真器适配器
 env/              工具链与构建配方
 host-bindings/    跨平台通用 agent 定义（agents/）与方法论副本（manual/）
+third_party/      第三方依赖清单与安装说明
+scripts/          第三方依赖安装脚本
 ```
 
 ## 一些设计取舍
