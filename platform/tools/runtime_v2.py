@@ -590,6 +590,7 @@ def _tool_run_command(job, args, w):
     env = dict(os.environ)
     env["WF_ROOT"] = str(w.root)
     env["WF_ACTOR"] = f"layer:{layer}"
+    env["WF_LANG"] = wf.i18n.normalize_lang(job.get("language") or "zh")
     # 工具链是平台能力，不是每个 agent 每次要记的命令前缀：运行时先加载仓库的 toolchain/env.sh。
     # 没有这个文件的沙箱保持原行为。用 bash 执行，因为 env.sh 里用了 source。
     toolchain = w.root / "toolchain" / "env.sh"
@@ -930,9 +931,26 @@ LAYER_HINTS = {
 }
 
 
+LAYER_HINTS_EN = {
+    "L1": "Observation only: choose the benchmark, define metrics, produce the baseline; do not read RTL, fix RTL, attribute, or propose solutions.",
+    "L2": "Turn candidate bottlenecks into falsifiable propositions, design controlled experiments, and exclude alternatives; report the three-state verdict honestly. Register at least one passing test.",
+    "L3": "Turn confirmed bottlenecks into candidate solutions; each candidate states targets_bottleneck and expected_mechanism; criteria anchor only on bottleneck features.",
+    "L4": "Freeze the solution into contract_manifest (interface/timing/semantics) and resource parameters with a three-state verification field.",
+    "L5": "Implement RTL and an independent testbench against the contract; write the golden/reference model before the implementation; register RTL/testbench and a passing test.",
+    "L6": "Map RTL to simulator objects and events; write simobject_mappings; run protocol/backpressure/reset/ordering tests and register a passing test.",
+    "L7": "Build a reproducible experiment package: entry_refs/scripts, environment, verbatim reproduce_command; run measurements and register a passing test. "
+          "Map every upstream L3 criterion to a test, keeping upstream IDs; record untested criteria in payload.waived_criteria with a reason.",
+    "L8": "Turn measurements into conclusions: model_causal_status, hardware_evidence_status, comparisons.frame, validity_scope. L8 does not require a new local test; measured conclusions must cite a registered RES from this layer or direct upstream, not re-register an upstream result as a new test.",
+}
+
+
 def _system_prompt(w, job):
     env = _pkg_env(w, job["package_id"])
     layer = env["identity"]["layer_id"]
+    task, _ = w.iteration_of(env)
+    lang = wf.i18n.normalize_lang(job.get("language") or wf.i18n.task_lang(task))
+    if lang == "en":
+        return _system_prompt_en(w, job, env)
     agent = wf.agent_of(layer)
     guide = wf.LAYER_GUIDE.get(layer, {})
     brief = v1._truncate(v1._brief(w, job["package_id"]), 7000)
@@ -959,7 +977,6 @@ def _system_prompt(w, job):
     else:
         extras.append("- 可选：有真实测量就用 wf_test_register 登记测试与 RES。")
     return f"""你是「{agent.get('name', layer)}」（{layer} 层 {guide.get('name', '')}），在平台内部做本层工作。
-
 ## 本层定义（唯一职责来源）
 {body}
 
@@ -1008,6 +1025,76 @@ def _system_prompt(w, job):
 """
 
 
+def _system_prompt_en(w, job, env):
+    layer = env["identity"]["layer_id"]
+    agent = wf.agent_of(layer, "en")
+    guide = wf.layer_guide(layer, "en")
+    brief = v1._truncate(v1._brief(w, job["package_id"], lang="en"), 7000)
+    body = v1._truncate(agent.get("body", ""), 4500)
+    spec = LAYER_SPEC.get(layer, LAYER_SPEC["L1"])
+    read_tools = ("wf_brief / wf_previous / case_inspect / environment_read" if layer == "L1"
+                  else "wf_brief / wf_previous / repo_read / repo_grep / case_inspect / environment_read")
+    rules = "\n".join(f"- {x}" for x in wf.LAYER_RULE_DOC_EN.get(layer, []))
+    deliverables = " / ".join(str(x) for x in guide.get("deliverables", []))
+    extras = []
+    if spec.get("write_roots"):
+        extras.append(f"- repo_write may only write: {', '.join(spec['write_roots'])}; register with wf_register_artifact.")
+    if spec.get("commands"):
+        extras.append("- run_command is only for build/simulation/test; signing, invalidation, and platform config/store writes are rejected.")
+    if "contract" in spec.get("extra", ()):
+        extras.append("- Write L4 contract_manifest with wf_contract_patch, not in payload.")
+    if layer in wf.REQUIRES_TEST_EVIDENCE:
+        extras.append("- This layer needs a registered RES with verdict=pass; use wf_test_register and provide run_artifact.")
+        extras.append("- Fill comparison (under_test / reference / stimulus) and control honestly: what is compared with what, under which stimulus, with which control. Comparing a file with its own copy is not verification.")
+    else:
+        extras.append("- Optional: if you have a real measurement, register it with wf_test_register.")
+    return f"""You are "{agent.get('name', layer)}" (L{layer[1:]} {guide.get('name', '')}), working inside the platform.
+
+## Layer definition (single source of responsibility)
+{body}
+
+## Question this layer answers
+{guide.get('question', '')}
+{LAYER_HINTS_EN.get(layer, '')}
+
+## Must deliver
+{deliverables}
+{rules}
+
+## Tool rules
+- Start with {read_tools} to understand context; read-only, do not repeat the same file; use wf_experience for a deeper view of the previous run.
+- **Hard rhythm (overrides "read a bit more")**:
+  1. First 3 steps: read only key material and decide which fields this layer must write.
+  2. Before step 4, write a minimal draft with `wf_payload_patch` (leave missing evidence blank/assumed); before step 5, write an interface-card draft.
+  3. Then run experiments/add evidence; after every 2–3 reads or commands, update payload/interface; never do more than 5 consecutive reads.
+  4. Reserve the last 2 steps for `wf_gate` + `finish`.
+- Use wf_payload_patch to write payload; wf_interface_patch to write the interface card; wf_gate to self-check; finish(summary) to end.
+{chr(10).join(extras)}
+- Interface card format:
+  gives: [{{"id":"S1","kind":"root_cause|measurement|exclusion|scope|decision|other","text":"one-sentence conclusion (<=140 chars)","truth":"deduced|assumed|observed","evidence":["ART-..."]}}]
+  takes: [{{"from":"PKG-upstream","statement":"which upstream conclusion was used"}}]
+  open:  [{{"question":"...","ask":"next|human"}}]
+  limits: ["each <=100 chars"]
+  The field is `text`, not `statement`; IDs must be S1/S2...; takes entries must be objects, not strings;
+  truth=observed must point to a registered passing RES.
+
+## Truth and boundaries
+- Work only on this layer; do not modify upstream or other packages; never sign for the human.
+- Do not claim measurements you did not make; tag numbers with F0/F1/F2/F3 frames.
+- Register real files/measurements with wf_register_artifact before citing ART in payload/interface.
+- After each tool batch the system asks for 1–2 sentences of Thought; continue Thought → Action → Observation.
+- Budget is limited: confirm key facts with a few reads, write the required payload/contract/interface, run one gate,
+  then add evidence. Do not only read, and do not read the whole repository.
+- If the same harness/command fails 3 times, stop: write "environment blocked/missing dependency" into payload open/notes and finish;
+  do not spend 30 steps fixing the environment.
+- Run wf_gate at least once before finish; if the verdict is not pass, state what is missing in the summary.
+- Deliver the smallest complete layer artifact; do not explore without bound.
+
+## Brief
+{brief}
+"""
+
+
 def _clean_thought(text):
     """Reflect 节点只收自然语言；模型偶尔会附上 <tool_call>，不能让它进入下一轮上下文。"""
     text = re.sub(r"<tool_call>.*?(?:</tool_call>|$)", "", str(text or ""), flags=re.S)
@@ -1049,6 +1136,8 @@ def _build_graph(job, cfg, w, max_steps):
     from langgraph.graph import StateGraph, START, END
     from langgraph.checkpoint.sqlite import SqliteSaver
 
+    lang = wf.i18n.normalize_lang(job.get("language") or "zh")
+
     def prepare(state):
         node = "prepare"
         layer = job["layer"]
@@ -1068,9 +1157,12 @@ def _build_graph(job, cfg, w, max_steps):
         except Exception as e:  # noqa: BLE001
             v1._log(job, "experience_error", error=f"{type(e).__name__}: {e}")
         sys_prompt = _system_prompt(w, job)
+        start = (f"Start {layer}. Read the brief and context first, then write this layer's deliverables "
+                 "with the domain tools, run the gate, and finish." if lang == "en" else
+                 f"开始 {layer}。先读简报与上下文，然后用领域工具写本层交付，跑 gate，finish。")
         return {"messages": [
             {"role": "system", "content": sys_prompt},
-            {"role": "user", "content": f"开始 {layer}。先读简报与上下文，然后用领域工具写本层交付，跑 gate，finish。"},
+            {"role": "user", "content": start},
         ], "calls": [], "step": 0, "summary": "", "status": "running", "node": node}
 
     def agent(state):
@@ -1090,19 +1182,28 @@ def _build_graph(job, cfg, w, max_steps):
         force = None
         if step in (5, 9) and "wf_payload_patch" not in done_names:
             messages.append({"role": "user", "content":
-                             "你还没有写 payload。现在必须先用 wf_payload_patch 写一个最小草稿"
-                             "（缺的证据可以留空/标 assumed），不要继续只读/只跑命令。"})
+                             ("You have not written payload yet. Call wf_payload_patch now to write a minimal draft "
+                              "(missing evidence may stay blank/assumed); do not keep reading or running commands."
+                              if lang == "en" else
+                              "你还没有写 payload。现在必须先用 wf_payload_patch 写一个最小草稿"
+                              "（缺的证据可以留空/标 assumed），不要继续只读/只跑命令。")})
             force = {"type": "function", "function": {"name": "wf_payload_patch"}}
         elif (step == 9 and "wf_payload_patch" in done_names
               and "wf_interface_patch" not in done_names):
             messages.append({"role": "user", "content":
-                             "payload 已有草稿，现在必须先用 wf_interface_patch 写接口卡草稿"
-                             "（question + gives S1…，takes 必须是 {from,statement} 对象，单条 ≤140 字）。"})
+                             ("Payload has a draft. Call wf_interface_patch now to write the interface-card draft "
+                              "(question + gives S1..., takes must be {from,statement} objects, <=140 chars each)."
+                              if lang == "en" else
+                              "payload 已有草稿，现在必须先用 wf_interface_patch 写接口卡草稿"
+                              "（question + gives S1…，takes 必须是 {from,statement} 对象，单条 ≤140 字）。")})
             force = {"type": "function", "function": {"name": "wf_interface_patch"}}
         if step == max(1, max_steps - 8):
             messages.append({"role": "user", "content":
-                             f"提醒：只剩 {max_steps - step + 1} 步模型调用。停止扩大探索，"
-                             "优先补齐交付、跑 gate、finish。"})
+                             (f"Reminder: only {max_steps - step + 1} model calls remain. Stop exploring; "
+                              "finish the deliverables, run the gate, and finish."
+                              if lang == "en" else
+                              f"提醒：只剩 {max_steps - step + 1} 步模型调用。停止扩大探索，"
+                              "优先补齐交付、跑 gate、finish。")})
         messages, saved_chars = _compact_messages(messages)
         if saved_chars:
             v1._log(job, "context_compacted", saved_chars=saved_chars,
@@ -1112,8 +1213,11 @@ def _build_graph(job, cfg, w, max_steps):
         if final:
             v1._log(job, "budget_final", turn=step)
             messages.append({"role": "user", "content":
-                             "最后一步：不要再调用其他工具。总结做了什么、改了什么、跑了什么核对、"
-                             "还差什么，然后调用 finish。"})
+                             ("Final turn: do not call other tools. Summarize what you did, what you changed, "
+                              "what you checked, and what remains; then call finish."
+                              if lang == "en" else
+                              "最后一步：不要再调用其他工具。总结做了什么、改了什么、跑了什么核对、"
+                              "还差什么，然后调用 finish。")})
             msg = v1._chat(cfg, messages, tools=[FINISH_TOOL],
                            tool_choice={"type": "function", "function": {"name": "finish"}},
                            on_retry=on_retry)
@@ -1184,8 +1288,12 @@ def _build_graph(job, cfg, w, max_steps):
             return {**state, "node": node}
         prompt_messages = list(state["messages"])
         prompt_messages.append({"role": "user", "content":
-                                "请只输出 1–2 句自然语言思考：你观察到什么、下一步做什么。"
-                                "这是思考阶段，不要输出工具调用、函数名、参数、代码或 XML/JSON。"})
+                                ("Output only 1–2 sentences of natural-language thought: what you observed and "
+                                 "what you will do next. This is a thought step; do not output tool calls, "
+                                 "function names, arguments, code, or XML/JSON."
+                                 if lang == "en" else
+                                 "请只输出 1–2 句自然语言思考：你观察到什么、下一步做什么。"
+                                 "这是思考阶段，不要输出工具调用、函数名、参数、代码或 XML/JSON。")})
         try:
             msg = v1._chat(cfg, prompt_messages, tools=[],
                            on_retry=lambda attempt, total, error: v1._log(
@@ -1199,9 +1307,15 @@ def _build_graph(job, cfg, w, max_steps):
             # 思考只作为“系统记录”回注，不冒充 assistant 已执行的动作；
             # 否则模型会把思考里的拟调用当成已完成，下一轮直接结束。
             messages = list(state["messages"])
-            messages.append({"role": "user", "content":
-                             f"（系统记录：你刚才的思考是「{text}」。这只是思考，不是已执行动作；"
-                             "下一步必须实际调用所需工具，不要只复述这段思考。）"})
+            if lang == "en":
+                messages.append({"role": "user", "content":
+                                 f"(System note: your previous thought was \"{text}\". It is only a thought, "
+                                 "not an executed action; next you must actually call the needed tool, "
+                                 "not repeat the thought.)"})
+            else:
+                messages.append({"role": "user", "content":
+                                 f"（系统记录：你刚才的思考是「{text}」。这只是思考，不是已执行动作；"
+                                 "下一步必须实际调用所需工具，不要只复述这段思考。）"})
             return {**state, "messages": messages, "node": node}
         return {**state, "node": node}
 

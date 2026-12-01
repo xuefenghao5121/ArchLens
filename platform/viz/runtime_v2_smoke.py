@@ -98,6 +98,8 @@ def setup(root):
     for name in ("tools", "schemas", "store", "agents", "viz"):
         shutil.copytree(REPO / "platform" / name, root / "platform" / name,
                         ignore=shutil.ignore_patterns("__pycache__", "idempotency.jsonl"))
+    shutil.copy2(REPO / "platform" / "i18n.py", root / "platform" / "i18n.py")
+    shutil.copytree(REPO / "platform" / "locales", root / "platform" / "locales")
     for name in ("domains", "tasks", ".agents"):
         shutil.copytree(REPO / name, root / name)
     (root / "domains" / "cvfpu" / "baseline_demo.txt").write_text("smoke baseline\n", encoding="utf-8")

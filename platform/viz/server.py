@@ -359,9 +359,11 @@ def package_detail(ref):
     tasks = w.tasks()
     pkg_index = {e["identity"]["package_id"]: e for _, e in w.find_packages()}
     vc = w.vcheck(ident["package_id"])
+    task, _ = w.iteration_of(env, tasks)
+    lang = wfmod.i18n.task_lang(task)
     return {
         "package_id": ident["package_id"],
-        "card": wfmod.layer_card(w, env, tasks, pkg_index),
+        "card": wfmod.layer_card(w, env, tasks, pkg_index, lang=lang),
         "raw": {"identity": ident, "payload": env.get("payload", {}),
                 "interface": env.get("interface"), "design_spec": env.get("design_spec"),
                 "contract_manifest": env.get("contract_manifest"),
@@ -881,6 +883,7 @@ def _h_task_new(w, wfmod, p):
         title=p.get("title") or "", slug=p.get("slug") or "", goal=p.get("goal") or "",
         benchmark=_str_list(p.get("benchmarks")), template=p.get("template") or "",
         create=bool(p.get("create")), owner=p.get("owner") or "",
+        lang=p.get("lang") or p.get("language") or "zh",
         case=[f"{n}:{c}" for n, ids in (p.get("cases") or {}).items() if isinstance(ids, list) for c in ids],
         **{"as": p.get("as") or ""}, note=p.get("note") or "", agent=_agent(p)))
     return {"task_id": task["task_id"], "status": task["status"], "title": task["title"],

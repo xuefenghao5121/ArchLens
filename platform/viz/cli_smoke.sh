@@ -7,6 +7,8 @@ REPO=$(cd "$(dirname "$0")/../.." && pwd)
 SBX=$(mktemp -d /tmp/wf-cli-sbx-XXXXXX)
 mkdir -p "$SBX/platform"
 for n in tools schemas store agents; do cp -r "$REPO/platform/$n" "$SBX/platform/$n"; done
+cp "$REPO/platform/i18n.py" "$SBX/platform/i18n.py"
+cp -r "$REPO/platform/locales" "$SBX/platform/locales"
 cp -r "$REPO/.agents" "$SBX/.agents"
 cp -r "$REPO/domains" "$SBX/domains"
 cp -r "$REPO/tasks" "$SBX/tasks"

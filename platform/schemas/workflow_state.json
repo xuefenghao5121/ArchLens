@@ -46,6 +46,7 @@
         "properties": {
           "task_id": {"type": "string"},
           "title": {"type": "string"},
+          "language": {"type": "string", "enum": ["zh", "en"]},
           "flow_template": {"type": "string"},
           "template_label": {"type": "string"},
           "status": {"type": "string"},

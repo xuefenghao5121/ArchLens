@@ -84,6 +84,40 @@ TOOLS = [
 ]
 
 
+TOOLS_EN = [
+    {"type": "function", "function": {
+        "name": "bash", "description": "Run a shell command at the repository root; stdout/stderr are returned.",
+        "parameters": {"type": "object", "required": ["command"], "properties": {
+            "command": {"type": "string", "description": "command to run"}}},
+    }},
+    {"type": "function", "function": {
+        "name": "read_file", "description": "Read a file inside the repository.",
+        "parameters": {"type": "object", "required": ["path"], "properties": {
+            "path": {"type": "string"}, "offset": {"type": "integer"},
+            "limit": {"type": "integer"}}},
+    }},
+    {"type": "function", "function": {
+        "name": "write_file", "description": "Write a file inside the repository (creates parents, atomic write).",
+        "parameters": {"type": "object", "required": ["path", "content"], "properties": {
+            "path": {"type": "string"}, "content": {"type": "string"}}},
+    }},
+    {"type": "function", "function": {
+        "name": "list_dir", "description": "List a directory inside the repository.",
+        "parameters": {"type": "object", "required": ["path"], "properties": {
+            "path": {"type": "string"}}},
+    }},
+    {"type": "function", "function": {
+        "name": "finish", "description": "Call when this layer is done; summary states what was done and what was checked.",
+        "parameters": {"type": "object", "required": ["summary"], "properties": {
+            "summary": {"type": "string"}}},
+    }},
+]
+
+
+def _tools(lang="zh"):
+    return TOOLS_EN if wf.i18n.normalize_lang(lang) == "en" else TOOLS
+
+
 # ---------------------------------------------------------------- 配置
 
 def load_config():
@@ -191,14 +225,17 @@ def _pkg(w, ref):
     raise RuntimeError(f"找不到层包：{ref}")
 
 
-def _brief(w, pkg):
+def _brief(w, pkg, lang="zh"):
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
-        wf.cmd_brief(w, argparse.Namespace(pkg=pkg, out=False, by=""))
+        wf.cmd_brief(w, argparse.Namespace(pkg=pkg, out=False, by="", lang=lang))
     return buf.getvalue()
 
 
-def _agent_prompt(w, env, max_turns=40):
+def _agent_prompt(w, env, max_turns=40, lang="zh"):
+    lang = wf.i18n.normalize_lang(lang)
+    if lang == "en":
+        return _agent_prompt_en(w, env, max_turns)
     layer = env["identity"]["layer_id"]
     a = wf.agent_of(layer)
     task, it = w.iteration_of(env)
@@ -251,6 +288,60 @@ def _agent_prompt(w, env, max_turns=40):
     return sys_prompt
 
 
+def _agent_prompt_en(w, env, max_turns=40):
+    layer = env["identity"]["layer_id"]
+    a = wf.agent_of(layer, "en")
+    task, it = w.iteration_of(env)
+    goal = ((task or {}).get("goal") or {}).get("statement", "")
+    skills = []
+    for name in a.get("skills", []):
+        p = wf.SKILLS_DIR / str(name) / "SKILL.en.md"
+        if not p.exists():
+            p = wf.SKILLS_DIR / str(name) / "SKILL.md"
+        if p.exists():
+            skills.append(f"### {name}\n{p.read_text(encoding='utf-8')}")
+    packs = wf.agent_defs("en")["packs"]
+    tools = []
+    for name in a.get("tools", []):
+        pk = packs.get(name, {})
+        line = f"- {name}: {pk.get('what', '')}"
+        if pk.get("commands"):
+            line += "; commands: " + ", ".join(pk["commands"])
+        if pk.get("ref"):
+            line += f"; domain reference: {pk['ref']}"
+        tools.append(line)
+    return f"""You are "{a.get('name', layer)}" ({layer}) inside the general microarchitecture simulation platform.
+Your definition is the single source of responsibility; the platform reloads it on every dispatch:
+{a.get('body', '')}
+
+## Skills
+{chr(10).join(skills) or '(none)'}
+
+## Tool packs (invoked through bash)
+{chr(10).join(tools) or '(none)'}
+
+## Boundaries
+- May write: {'; '.join(a.get('writes', []))}
+- Must not: {'; '.join(a.get('must_not', []))}
+- WF_ACTOR=layer:{layer} is set: approval, rejection, override, and invalidation are human-only; decide may only be pending-user.
+
+## Current task
+- Goal (invariant, never rewrite): {goal or '(none)'}
+- Package: {env['identity']['package_id']}
+
+## Layer brief
+{_brief(w, env['identity']['package_id'], lang='en')}
+
+## How to work
+- Work only on this layer; do not modify upstream or other packages.
+- Use bash to call `python3 platform/tools/wf.py ...` and domain tools; write files with write_file or bash.
+- Before finishing, run `python3 platform/tools/wf.py gate {env['identity']['package_id']}`; if it fails, keep fixing and never hide the failure.
+- Call the finish tool when done; the summary must state what was done, what was checked, and what remains unresolved.
+- Budget: at most {max_turns} model calls. Deliver the smallest complete layer artifact; do not read the whole repository
+  or repeat the same file. Near the budget, stop and write up the result; the platform forces a final turn.
+"""
+
+
 def _truncate(text, limit):
     text = str(text or "")
     return text if len(text) <= limit else text[:limit] + f"\n…（截断，共 {len(text)} 字符）"
@@ -273,6 +364,7 @@ def _tool_bash(job, args, cfg):
     env = dict(os.environ)
     env["WF_ROOT"] = str(wf.default_root())
     env["WF_ACTOR"] = f"layer:{job['layer']}"
+    env["WF_LANG"] = wf.i18n.normalize_lang(job.get("language") or "zh")
     try:
         p = subprocess.run(cmd, shell=True, cwd=str(ROOT), env=env, text=True,
                            capture_output=True, timeout=cfg["command_timeout_s"])
@@ -376,10 +468,15 @@ def _run_agent(job, cfg):
     w = wf.WF(wf.default_root())
     env = _pkg(w, job["package_id"])
     job["layer"] = env["identity"]["layer_id"]
+    task, _ = w.iteration_of(env)
+    lang = wf.i18n.normalize_lang(job.get("language") or wf.i18n.task_lang(task))
+    tools = _tools(lang)
     max_turns = max(1, int(cfg["max_turns"]))
-    system = _agent_prompt(w, env, max_turns)
+    system = _agent_prompt(w, env, max_turns, lang=lang)
     messages = [{"role": "system", "content": system},
-                {"role": "user", "content": "现在开始这一层。先看简报与上游卡片，再动手。"}]
+                {"role": "user", "content": ("Start this layer. Read the brief and upstream cards first, then work."
+                                             if lang == "en" else
+                                             "现在开始这一层。先看简报与上游卡片，再动手。")}]
     on_retry = lambda attempt, total, error: _log(
         job, "api_retry", attempt=attempt, of=total, error=error)
     started = time.time()
@@ -392,19 +489,29 @@ def _run_agent(job, cfg):
         _log(job, "turn", turn=turn)
         final_turn = turn == max_turns
         if turn == max(1, max_turns - 5):
-            messages.append({"role": "user", "content":
-                             f"提醒：只剩 {max_turns - turn + 1} 步模型调用（含本步）。停止扩大探索，"
-                             "优先把本层最小可交付补齐、跑核对，然后调用 finish 写总结。"})
+            if lang == "en":
+                messages.append({"role": "user", "content":
+                                 f"Reminder: only {max_turns - turn + 1} model calls remain (including this one). "
+                                 "Stop exploring; finish the smallest complete layer artifact, run the gate, and call finish."})
+            else:
+                messages.append({"role": "user", "content":
+                                 f"提醒：只剩 {max_turns - turn + 1} 步模型调用（含本步）。停止扩大探索，"
+                                 "优先把本层最小可交付补齐、跑核对，然后调用 finish 写总结。"})
         if final_turn:
             _log(job, "budget_final", turn=turn)
-            messages.append({"role": "user", "content":
-                             "最后一步：不要再调用其他工具。用一段话总结你做了什么、改了什么、跑了什么核对、"
-                             "还有什么没解决；然后调用 finish。"})
-            msg = _chat(cfg, messages, tools=[TOOLS[-1]],
+            if lang == "en":
+                messages.append({"role": "user", "content":
+                                 "Final turn: do not call other tools. Summarize what you did, what you checked, "
+                                 "and what remains unresolved; then call finish."})
+            else:
+                messages.append({"role": "user", "content":
+                                 "最后一步：不要再调用其他工具。用一段话总结你做了什么、改了什么、跑了什么核对、"
+                                 "还有什么没解决；然后调用 finish。"})
+            msg = _chat(cfg, messages, tools=[tools[-1]],
                         tool_choice={"type": "function", "function": {"name": "finish"}},
                         on_retry=on_retry)
         else:
-            msg = _chat(cfg, messages, on_retry=on_retry)
+            msg = _chat(cfg, messages, tools=tools, on_retry=on_retry)
         content = msg.get("content") or ""
         calls = msg.get("tool_calls") or []
         if content:
@@ -493,7 +600,9 @@ class JobManager:
         if lifecycle in ("invalidated", "superseded"):
             raise RuntimeError("层包已作废/被取代，不能派发；请新开一轮迭代或建新的层包")
         layer = env["identity"]["layer_id"]
-        agent_name = agent or wf.agent_of(layer).get("name", f"{layer} agent")
+        task, _ = w.iteration_of(env)
+        lang = wf.i18n.normalize_lang(wf.i18n.task_lang(task))
+        agent_name = agent or wf.agent_of(layer, lang).get("name", f"{layer} agent")
         JOBS_DIR.mkdir(parents=True, exist_ok=True)
         with self.lock:
             if self.active:
@@ -501,7 +610,7 @@ class JobManager:
             job_id = _job_id()
             job = {
                 "job_id": job_id, "created_at": _now(), "updated_at": _now(),
-                "package_id": pkg, "layer": layer, "auto": bool(auto),
+                "package_id": pkg, "layer": layer, "language": lang, "auto": bool(auto),
                 "by": by or "", "agent": agent_name, "model": cfg.get("model", ""),
                 "engine": cfg.get("engine", "v1"),
                 "status": "queued", "turns": 0, "gate_verdict": "",

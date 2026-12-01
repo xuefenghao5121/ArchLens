@@ -133,6 +133,8 @@ def setup(root):
     import shutil
     for name in ("domains", "tasks", ".agents"):
         shutil.copytree(REPO / name, root / name)
+    shutil.copy2(REPO / "platform" / "i18n.py", root / "platform" / "i18n.py")
+    shutil.copytree(REPO / "platform" / "locales", root / "platform" / "locales")
     (root / "domains" / "cvfpu" / "baseline_demo.txt").write_text("smoke baseline\n", encoding="utf-8")
     env = dict(os.environ, WF_ROOT=str(root))
     for layer in LAYERS[1:]:

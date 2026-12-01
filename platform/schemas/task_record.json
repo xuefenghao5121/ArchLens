@@ -13,6 +13,8 @@
     "title": {"type": "string", "minLength": 1},
     "flow_template": {"type": "string", "minLength": 1},
     "status": {"type": "string", "enum": ["draft", "active", "sealed", "aborted"]},
+    "language": {"type": "string", "enum": ["zh", "en"], "default": "zh",
+                 "description": "工作语言：驱动 agent 提示、brief/gate/report 与界面文案；旧任务缺省为 zh"},
     "archived": {"type": "boolean", "description": "已归档：任务与它的层包不进 state-export、不进 wf next、不在界面呈现；store 里的记录保留，wf task-show / wf card 仍可查。wf task-archive --restore 恢复"},
     "archived_at": {"type": "string"},
     "archived_reason": {"type": "string"},

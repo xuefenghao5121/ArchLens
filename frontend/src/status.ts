@@ -1,20 +1,31 @@
 import type { LayerId, StateWord, TaskStatus, Truth, Frame } from './types'
+import { stateLabel, stateMeaning, t, type Lang } from './i18n'
 
 // 各页共用的呈现：层名、状态词、任务状态。颜色与解释只在这里写一份。
 
 /** 回执的一句话：做了什么。批准 / 驳回记录写成「批准「…」」，不再叠一层「决定：」 */
-export function receiptAction(r: { summary: string; about?: string; outcome?: string }): string {
+export function receiptAction(r: { summary: string; about?: string; outcome?: string }, lang: Lang = 'zh'): string {
   if (r.outcome) {
     const target = r.about || r.summary.replace(/^(批准|驳回)[：:]\s*/, '')
+    if (lang === 'en') return `${r.outcome === '批准' ? 'approved' : 'rejected'}「${target}」`
     return `${r.outcome}「${target}」`
   }
-  return `决定：${r.summary || '（没有写一句话结论）'}`
+  return `${t('common.decision', lang)}：${r.summary || t('common.none', lang)}`
 }
 
 export const LAYERS: LayerId[] = ['L1', 'L2', 'L3', 'L4', 'L5', 'L6', 'L7', 'L8']
 
 export const LAYER_NAME: Record<string, string> = {
   L1: '观测', L2: '归因', L3: '方案', L4: '契约', L5: 'RTL', L6: '集成', L7: '实验', L8: '结论',
+}
+
+export const LAYER_NAME_EN: Record<string, string> = {
+  L1: 'Observation', L2: 'Attribution', L3: 'Solution', L4: 'Contract',
+  L5: 'RTL', L6: 'Integration', L7: 'Experiment', L8: 'Conclusion',
+}
+
+export function layerName(layer: string, lang: Lang = 'zh'): string {
+  return (lang === 'en' ? LAYER_NAME_EN : LAYER_NAME)[layer] ?? layer
 }
 
 export const STATE_META: Record<StateWord, { color: string; meaning: string }> = {
@@ -42,6 +53,30 @@ export const ITER_STATUS_META: Record<TaskStatus, { label: string; color: string
   active: { label: '进行中', color: '#34d399' },
   sealed: { label: '已结束', color: '#9a9aab' },
   aborted: { label: '已终止', color: '#f87171' },
+}
+
+export function taskStatusLabel(s: TaskStatus, lang: Lang = 'zh'): string {
+  return t(`task.${s}`, lang)
+}
+
+export function iterStatusLabel(s: TaskStatus, lang: Lang = 'zh'): string {
+  return t(`iter.${s}`, lang)
+}
+
+export function truthLabel(s: Truth, lang: Lang = 'zh'): string {
+  return t(`truth.${s}`, lang)
+}
+
+export function frameLabel(s: Frame, lang: Lang = 'zh'): string {
+  return t(`frame.${s}`, lang)
+}
+
+export function stateWordLabel(word: StateWord, lang: Lang = 'zh'): string {
+  return stateLabel(word, lang)
+}
+
+export function stateWordMeaning(word: StateWord, lang: Lang = 'zh'): string {
+  return stateMeaning(word, lang)
 }
 
 /** 三个真值标记与 F0–F3 的人读含义。正常从 /api/guide 取；取不到时用这份兜底（与引擎一致） */

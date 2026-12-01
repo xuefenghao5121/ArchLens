@@ -81,6 +81,8 @@ def build_sandbox(root):
     for name in ("tools", "schemas", "store", "agents"):
         shutil.copytree(REPO / "platform" / name, root / "platform" / name,
                         ignore=shutil.ignore_patterns("__pycache__", "idempotency.jsonl"))
+    shutil.copy2(REPO / "platform" / "i18n.py", root / "platform" / "i18n.py")
+    shutil.copytree(REPO / "platform" / "locales", root / "platform" / "locales")
     # agent 定义会核对 skills 在不在磁盘上；沙箱里也给一份
     shutil.copytree(REPO / ".agents", root / ".agents")
     shutil.copytree(REPO / "platform" / "benchmarks", root / "platform" / "benchmarks")

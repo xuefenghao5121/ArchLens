@@ -53,7 +53,9 @@ from datetime import datetime
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import bench  # noqa: E402  benchmark 契约：描述文件校验、归类、案例清单、形态×模板兼容表
+import i18n  # noqa: E402  locale：平台生成文案的双语目录
 
 # ---------------------------------------------------------------- 常量
 
@@ -1300,9 +1302,11 @@ class WF:
 IFACE_LIMITS = {"question": 120, "text": 140, "open": 120, "limit": 100}
 IFACE_GIVES_MAX = 5
 TRUTH_LABEL = {"observed": "实测", "deduced": "推断", "assumed": "拍定"}
+TRUTH_LABEL_EN = {"observed": "observed", "deduced": "deduced", "assumed": "assumed"}
 STRENGTH_LABEL = {"V0": "无验证", "V1": "自测", "V2": "对照参考模型", "V3": "跨实现对比"}
 ROLE_LABEL = {"profiling": "观测与归因（profiling）", "design": "方案、契约与 RTL（design）",
               "integration": "集成、实验与结论（integration）"}
+ROLE_LABEL_EN = {"profiling": "profiling", "design": "design", "integration": "integration"}
 # 数字产自哪个时延模型（纪律一，与 platform/methodology/layer-discipline.md 一致）
 FRAME_LABEL = {"F0": "仿真器默认参数（未校准）", "F1": "契约拍定参数", "F2": "RTL 实测背书",
                "F3": "解析模型推导"}
@@ -1336,8 +1340,21 @@ def _parse_agent_frontmatter(text):
     return meta, m.group(2)
 
 
-def _agent_sig():
-    files = sorted(AGENTS_DIR.glob("*/agent.md")) + [AGENTS_DIR / "toolpacks.json"]
+def _agent_files(lang="zh"):
+    lang = i18n.normalize_lang(lang)
+    out = []
+    for p in sorted(AGENTS_DIR.glob("*/agent.md")):
+        if lang == "en":
+            en = p.with_name("agent.en.md")
+            if en.exists():
+                out.append(en)
+                continue
+        out.append(p)
+    return out
+
+
+def _agent_sig(lang="zh"):
+    files = _agent_files(lang) + [AGENTS_DIR / "toolpacks.json"]
     return tuple((str(f), f.stat().st_mtime_ns) for f in files if f.exists())
 
 
@@ -1354,7 +1371,7 @@ def _pack_errors(packs):
     return errs
 
 
-def _agent_file_errors(meta, body, rel, packs, schema=None):
+def _agent_file_errors(meta, body, rel, packs, schema=None, lang="zh"):
     """单份定义的结构与引用校验。agent_defs 与配置页共用这一份规则。"""
     schema = _agent_schema() if schema is None else schema
     errs = [f"{rel}: {e}" for e in validate(meta, schema)]
@@ -1371,33 +1388,52 @@ def _agent_file_errors(meta, body, rel, packs, schema=None):
     else:
         errs.append(f"{rel}: layer 须为 L1..L8 或 orchestrator（收到 {key!r}）")
     for sk in meta.get("skills", []):
-        if SKILLS_DIR.exists() and not (SKILLS_DIR / str(sk) / "SKILL.md").exists():
-            errs.append(f"{rel}: skills 里的 {sk!r} 在 .agents/skills 里找不到")
+        name = "SKILL.en.md" if i18n.normalize_lang(lang) == "en" else "SKILL.md"
+        if SKILLS_DIR.exists() and not (SKILLS_DIR / str(sk) / name).exists():
+            if not (SKILLS_DIR / str(sk) / "SKILL.md").exists():
+                errs.append(f"{rel}: skills 里的 {sk!r} 在 .agents/skills 里找不到")
     for t in meta.get("tools", []):
         if t not in packs:
             errs.append(f"{rel}: tools 里的 {t!r} 不在工具包清单里")
     return errs
 
 
-def agent_defs():
+def _packs_for_lang(packs, lang="zh"):
+    if i18n.normalize_lang(lang) != "en":
+        return packs
+    out = {}
+    for name, pk in packs.items():
+        p = dict(pk)
+        if p.get("what_en"):
+            p["what"] = p["what_en"]
+        if p.get("ref_en"):
+            p["ref"] = p["ref_en"]
+        out[name] = p
+    return out
+
+
+def agent_defs(lang="zh"):
     """读九份定义与工具包清单并做一致性校验；按文件修改时间缓存。
-    返回 {"layers": {L1..L8: 定义}, "orchestrator": 定义, "packs": 工具包}。定义有问题直接报错。"""
-    sig = _agent_sig()
-    if _AGENT_CACHE.get("sig") == sig:
+    返回 {"layers": {L1..L8: 定义}, "orchestrator": 定义, "packs": 工具包}。定义有问题直接报错。
+    lang=en 时优先使用同目录的 agent.en.md，缺失回退中文。"""
+    lang = i18n.normalize_lang(lang)
+    sig = _agent_sig(lang)
+    if _AGENT_CACHE.get("sig") == (lang, sig):
         return _AGENT_CACHE["value"]
     packs_path = AGENTS_DIR / "toolpacks.json"
     if not packs_path.exists():
         raise SystemExit(f"错误：缺工具包清单：{packs_path}")
-    packs = json.loads(packs_path.read_text(encoding="utf-8")).get("packs", {})
-    errs = _pack_errors(packs)
+    raw_packs = json.loads(packs_path.read_text(encoding="utf-8")).get("packs", {})
+    packs = _packs_for_lang(raw_packs, lang)
+    errs = _pack_errors(raw_packs)
     schema = _agent_schema()
     layers, orch, host_names = {}, None, []
-    for p in sorted(AGENTS_DIR.glob("*/agent.md")):
+    for p in _agent_files(lang):
         meta, body = _parse_agent_frontmatter(p.read_text(encoding="utf-8"))
         rel = p.relative_to(AGENTS_DIR).as_posix()
-        errs += _agent_file_errors(meta, body, rel, packs, schema)
+        errs += _agent_file_errors(meta, body, rel, raw_packs, schema, lang=lang)
         key = meta.get("layer")
-        entry = dict(meta, body=body.strip(), file=rel)
+        entry = dict(meta, body=body.strip(), file=rel, _language=lang)
         if key == "orchestrator":
             orch = entry
         elif key in LAYER_DIR:
@@ -1414,13 +1450,13 @@ def agent_defs():
     if errs:
         raise SystemExit("层 agent 定义有问题：\n  " + "\n  ".join(errs))
     value = {"layers": layers, "orchestrator": orch, "packs": packs}
-    _AGENT_CACHE.update(sig=sig, value=value)
+    _AGENT_CACHE.update(sig=(lang, sig), value=value)
     return value
 
 
-def agent_of(layer):
+def agent_of(layer, lang="zh"):
     """某一层的 agent 定义（含正文）。调度 agent 用 layer="orchestrator"。"""
-    defs = agent_defs()
+    defs = agent_defs(lang)
     if layer in defs["layers"]:
         return defs["layers"][layer]
     if layer == "orchestrator":
@@ -1428,9 +1464,11 @@ def agent_of(layer):
     raise SystemExit(f"错误：没有 {layer} 的 agent 定义")
 
 
-def skill_purpose(name):
-    """skill 的一句话用途：取 SKILL.md frontmatter 里 description 的第一句。"""
-    p = SKILLS_DIR / str(name) / "SKILL.md"
+def skill_purpose(name, lang="zh"):
+    """skill 的一句话用途：取 SKILL(.en).md frontmatter 里 description 的第一句。"""
+    p = SKILLS_DIR / str(name) / ("SKILL.en.md" if i18n.normalize_lang(lang) == "en" else "SKILL.md")
+    if not p.exists():
+        p = SKILLS_DIR / str(name) / "SKILL.md"
     if not p.exists():
         return ""
     text = p.read_text(encoding="utf-8")
@@ -1444,18 +1482,19 @@ def skill_purpose(name):
         if line.strip():
             parts.append(line.strip())
     joined = "".join(parts)
-    return _s(re.split(r"[。；;]", joined)[0], 60)
+    split = r"[。；;.!?]" if i18n.normalize_lang(lang) == "en" else r"[。；;]"
+    return _s(re.split(split, joined)[0], 80 if i18n.normalize_lang(lang) == "en" else 60)
 
 
-def agent_summary(defn):
+def agent_summary(defn, lang="zh"):
     """卡片与界面用的摘要（不含正文）。"""
-    packs = agent_defs()["packs"]
+    packs = agent_defs(lang)["packs"]
     return {
         "name": defn.get("name", ""), "host_name": defn.get("host_name", ""),
         "role": defn.get("role", ""),
         "role_label": ROLE_LABEL.get(defn.get("role"), defn.get("role", "")),
         "file": f"platform/agents/{defn.get('file', '')}",
-        "skills": [{"name": x, "what": skill_purpose(x)} for x in defn.get("skills", [])],
+        "skills": [{"name": x, "what": skill_purpose(x, lang)} for x in defn.get("skills", [])],
         "tools": [{"name": x, "what": packs.get(x, {}).get("what", "")} for x in defn.get("tools", [])],
         "writes": list(defn.get("writes", [])),
         "must_not": list(defn.get("must_not", [])),
@@ -2142,13 +2181,86 @@ LAYER_GUIDE = {
 }
 
 
-def layer_guide(layer):
+LAYER_GUIDE_EN = {
+    "L1": {"name": "Observation", "question": "On which workload, measuring what, against which baseline?",
+           "role": "profiling", "skills": ["flow-layer-discipline"],
+           "consumes": "Task goal and benchmark", "produces": "Workload, metric definitions, baseline",
+           "human": True, "needs_test": False,
+           "deliverables": [
+               ("Workload", lambda e: _n(e["payload"].get("benchmarks")) >= 1),
+               ("Metric definitions", lambda e: _all_keys(e["payload"].get("metric_definitions"),
+                                                          ("name", "definition", "unit"))),
+               ("Baseline", lambda e: _n(e["payload"].get("baseline_refs")) >= 1)]},
+    "L2": {"name": "Attribution", "question": "Where is the slowdown, and what evidence supports it?",
+           "role": "profiling", "skills": ["flow-layer-discipline"],
+           "consumes": "L1 workload, metrics, and baseline", "produces": "Confirmed bottleneck and evidence",
+           "human": True, "needs_test": True,
+           "deliverables": [
+               ("Falsifiable proposition", lambda e: all((e["payload"].get("proposition") or {}).get(k)
+                                                         for k in ("statement", "predicted_direction",
+                                                                   "failure_condition", "validity_scope"))),
+               ("Controlled experiment", lambda e: _n(e["payload"].get("experiment_matrix")) >= 1),
+               ("Alternative explanations", lambda e: _n(e["payload"].get("alternative_explanations")) >= 1),
+               ("Attribution verdict", lambda e: e["payload"].get("attribution_verdict")
+                in ("model_supported", "rejected", "unresolved"))]},
+    "L3": {"name": "Solution", "question": "What should change, and why should it help?",
+           "role": "design", "skills": ["flow-layer-discipline", "l3-criteria-guard"],
+           "consumes": "L2 confirmed bottleneck", "produces": "Candidate solutions and expected mechanisms",
+           "human": True, "needs_test": False,
+           "deliverables": [
+               ("Candidate solutions with expected mechanism and targeted bottleneck",
+                lambda e: _all_keys(e["payload"].get("candidates"),
+                                    ("candidate_id", "expected_mechanism", "targets_bottleneck")))]},
+    "L4": {"name": "Contract", "question": "What are the interface and timing contracts?",
+           "role": "design", "skills": ["flow-layer-discipline"],
+           "consumes": "L3 selected solution", "produces": "Interface contract and resource parameters",
+           "human": True, "needs_test": False,
+           "deliverables": [
+               ("Interface contract", lambda e: _n((e.get("contract_manifest") or {}).get("interfaces")) >= 1),
+               ("Resource parameters with verification state",
+                lambda e: _all_keys(e["payload"].get("resource_params"), ("name", "verification")))]},
+    "L5": {"name": "RTL", "question": "Is the circuit implementation correct?",
+           "role": "design", "skills": ["flow-layer-discipline"],
+           "consumes": "L4 contract", "produces": "RTL module and testbench",
+           "human": False, "needs_test": True,
+           "deliverables": [
+               ("RTL module", lambda e: _all_keys(e["payload"].get("rtl_modules"), ("name",))),
+               ("Independent testbench", lambda e: _n(e["payload"].get("testbench_refs")) >= 1)]},
+    "L6": {"name": "Integration", "question": "Is it still correct after simulator integration?",
+           "role": "integration", "skills": ["flow-layer-discipline"],
+           "consumes": "L5 RTL and L4 contract", "produces": "Integration mapping and smoke result",
+           "human": True, "needs_test": True,
+           "deliverables": [
+               ("Integration mapping (simobject / RTL module / tick rules)",
+                lambda e: _all_keys(e["payload"].get("simobject_mappings"),
+                                    ("simobject", "rtl_module", "tick_rules")))]},
+    "L7": {"name": "Experiment", "question": "Do the measurements support the expectation?",
+           "role": "integration", "skills": ["flow-layer-discipline"],
+           "consumes": "L6 integration result", "produces": "Reproducible measurement and verdict",
+           "human": False, "needs_test": True,
+           "deliverables": [
+               ("Experiment entry", lambda e: _n(e["payload"].get("entry_refs")) + _n(e["payload"].get("scripts")) >= 1),
+               ("Environment", lambda e: bool(e["payload"].get("environment"))),
+               ("Reproduce command", lambda e: bool(e["payload"].get("reproduce_command")))]},
+    "L8": {"name": "Conclusion", "question": "What is the conclusion, and where is its boundary?",
+           "role": "integration", "skills": ["flow-layer-discipline"],
+           "consumes": "L7 measurement and verdict", "produces": "Conclusions and validity scope",
+           "human": True, "needs_test": False,
+           "deliverables": [
+               ("Conclusions with model / hardware evidence status",
+                lambda e: _all_keys(e["payload"].get("conclusions"), ("statement",))),
+               ("Validity scope", lambda e: bool(e["payload"].get("validity_scope")))]},
+}
+
+
+def layer_guide(layer, lang="zh"):
     """LAYER_GUIDE[L] 加上定义里的 skills 与 agent 摘要（界面与 brief 共用这一份）。"""
-    g = dict(LAYER_GUIDE.get(layer, {}))
+    lang = i18n.normalize_lang(lang)
+    g = dict((LAYER_GUIDE_EN if lang == "en" else LAYER_GUIDE).get(layer, {}))
     if layer in LAYER_DIR:
-        a = agent_of(layer)
+        a = agent_of(layer, lang)
         g["skills"] = list(a.get("skills", []))
-        g["agent"] = agent_summary(a)
+        g["agent"] = agent_summary(a, lang)
     return g
 
 
@@ -3539,33 +3651,114 @@ def ensure_benchmark_score(w, ref, by=""):
         shutil.rmtree(work, ignore_errors=True)
 
 
+def _generic_layer_report_markdown_en(w, env):
+    ident = env["identity"]
+    layer = ident["layer_id"]
+    task, it = w.iteration_of(env)
+    goal = ((task or {}).get("goal") or {}).get("statement", "")
+    p = env.get("payload") or {}
+    iface = env.get("interface") or {}
+    card = layer_card(w, env, lang="en")
+    names = {"L2": ("Attribution report", "proposition, experiments, attribution verdict"),
+             "L3": ("Solution report", "candidates, mechanisms, acceptance criteria"),
+             "L4": ("Contract report", "interfaces, timing, resource parameters"),
+             "L5": ("RTL report", "module, testbench, verification strength"),
+             "L6": ("Integration report", "SimObject mapping, integration verification"),
+             "L7": ("Experiment report", "entry, environment, reproduce command, measurements"),
+             "L8": ("Conclusion report", "conclusions, comparisons, validity scope")}
+    label, sub = names.get(layer, (f"{layer} report", ""))
+    state = STATE_WORD_EN.get(card["state"].get("lifecycle"), card["state"].get("word", ""))
+    lines = [
+        f"# {layer} {label}: {ident.get('title', '')}", "",
+        f"- Package: `{ident.get('package_id')}`",
+        f"- Task/iteration: {(task or {}).get('task_id', '—')} / {(it or {}).get('iteration_id', '—')}",
+        f"- State: {state}",
+        f"- Gate: {card['state'].get('verdict') or 'not gated'}",
+        f"- Goal (original wording): {goal or '—'}", "",
+        "## Question this layer answers",
+        str(iface.get("question") or card["guide"].get("question") or "—"), "",
+        "## Delivered content", "",
+    ]
+    for key in ("proposition", "experiment_matrix", "alternative_explanations", "attribution_verdict",
+                "candidates", "acceptance_criteria", "contract_manifest", "resource_params",
+                "rtl_modules", "testbench_refs", "simobject_mappings", "entry_refs", "scripts",
+                "environment", "reproduce_command", "conclusions", "comparisons", "validity_scope"):
+        if key in p:
+            lines.append(f"### {key}")
+            lines.append("```json")
+            lines.append(json.dumps(p[key], ensure_ascii=False, indent=1)[:6000])
+            lines.append("```")
+            lines.append("")
+    lines += ["## Conclusions for downstream"]
+    for g in iface.get("gives") or []:
+        lines.append(f"### {g.get('id')} [{TRUTH_LABEL_EN.get(g.get('truth'), g.get('truth'))}]")
+        lines.append(str(g.get("text") or ""))
+        if g.get("evidence"):
+            lines.append("- Evidence: " + ", ".join(str(x) for x in g["evidence"]))
+        lines.append("")
+    if not iface.get("gives"):
+        lines.append("(no interface-card conclusions)")
+    lines += ["## Validity limits"]
+    for x in iface.get("limits") or []:
+        lines.append(f"- {x}")
+    if not iface.get("limits"):
+        lines.append("(no validity limits recorded)")
+    lines += ["", "## Open questions"]
+    for x in iface.get("open") or []:
+        lines.append(f"- [{'human' if x.get('ask') == 'human' else 'next layer'}] {x.get('question')}")
+    if not iface.get("open"):
+        lines.append("(none)")
+    lines += ["", "## Verification and files"]
+    tests = [e for e in card.get("evidence", []) if e.get("kind") == "test"]
+    for t in tests:
+        lines.append(f"- Test {t.get('id')} {t.get('title')}: {t.get('verdict')}")
+    if not tests:
+        lines.append("- No registered test is required for this layer.")
+    for a in env.get("artifacts") or []:
+        if a.get("role") == "layer-report":
+            continue
+        lines.append(f"- {a.get('artifact_id')} ({a.get('artifact_type')}): {a.get('uri')}")
+    lines += ["", "---",
+              "This report is deterministically generated from the package contract_manifest, payload, "
+              "interface card, and registered evidence; the package records remain authoritative."]
+    return "\n".join(lines) + "\n"
+
+
 def ensure_layer_report(w, ref, by=""):
     """生成/更新 L2 归因报告、L3 方案报告或 L4 契约报告，登记成 report 工件并挂进本包。"""
     env_path, env = w.resolve_pkg(ref)
     layer = env["identity"]["layer_id"]
     pkg = env["identity"]["package_id"]
+    task, _ = w.iteration_of(env)
+    lang = i18n.task_lang(task)
     machine = None
     if layer == "L2":
         machine = ensure_layer_machine_delivery(w, ref, by=by)
         env_path, env = w.resolve_pkg(ref)
-        filename, label, builder = "L2-attribution-report.md", "人读归因报告", _l2_report_markdown
+        filename, label, builder = ("L2-attribution-report.md",
+                                    "Attribution report (human)" if lang == "en" else "人读归因报告",
+                                    _generic_layer_report_markdown_en if lang == "en" else _l2_report_markdown)
     elif layer == "L3":
         machine = ensure_layer_machine_delivery(w, ref, by=by)
         env_path, env = w.resolve_pkg(ref)
-        filename, label, builder = "L3-solution-report.md", "人读方案报告", _l3_report_markdown
+        filename, label, builder = ("L3-solution-report.md",
+                                    "Solution report (human)" if lang == "en" else "人读方案报告",
+                                    _generic_layer_report_markdown_en if lang == "en" else _l3_report_markdown)
     elif layer == "L4":
         ensure_layer_contract(w, ref, by=by)
         env_path, env = w.resolve_pkg(ref)
-        filename, label, builder = "L4-contract-report.md", "人读契约报告", _l4_report_markdown
+        filename, label, builder = ("L4-contract-report.md",
+                                    "Contract report (human)" if lang == "en" else "人读契约报告",
+                                    _generic_layer_report_markdown_en if lang == "en" else _l4_report_markdown)
     elif layer in ("L5", "L6", "L7", "L8"):
         machine = ensure_layer_machine_delivery(w, ref, by=by)
         env_path, env = w.resolve_pkg(ref)
-        names = {"L5": ("L5-rtl-report.md", "人读 RTL 报告"),
-                 "L6": ("L6-integration-report.md", "人读集成报告"),
-                 "L7": ("L7-experiment-report.md", "人读实验报告"),
-                 "L8": ("L8-conclusion-report.md", "人读结论报告")}
+        names = {"L5": ("L5-rtl-report.md", "RTL report (human)" if lang == "en" else "人读 RTL 报告"),
+                 "L6": ("L6-integration-report.md", "Integration report (human)" if lang == "en" else "人读集成报告"),
+                 "L7": ("L7-experiment-report.md", "Experiment report (human)" if lang == "en" else "人读实验报告"),
+                 "L8": ("L8-conclusion-report.md", "Conclusion report (human)" if lang == "en" else "人读结论报告")}
         filename, label = names[layer]
-        builder = _generic_layer_report_markdown
+        builder = _generic_layer_report_markdown_en if lang == "en" else _generic_layer_report_markdown
     else:
         raise SystemExit("错误：目前只为 L2–L8 生成人读报告")
     dest = Path(w.root) / "designs" / pkg / filename
@@ -3685,12 +3878,12 @@ def template_nodes(w, task, it):
     return nodes
 
 
-def layer_card(w, env, tasks=None, pkg_index=None):
+def layer_card(w, env, tasks=None, pkg_index=None, lang="zh"):
     """一个层包的卡片：状态词 + 固定说明 + 接口卡四栏 + 核对回执 + 证据清单。只读，不改任何东西。
     pkg_index 可由批量调用方传入（包 ID → 信封），省得每张卡都重扫全部层包。"""
     ident = env["identity"]
     layer, pid = ident["layer_id"], ident["package_id"]
-    guide = layer_guide(layer)
+    guide = layer_guide(layer, lang)
     tasks = w.tasks() if tasks is None else tasks
     task, it = w.iteration_of(env, tasks)
     iface = dict(env["interface"]) if isinstance(env.get("interface"), dict) else _project_interface(env)
@@ -3836,7 +4029,8 @@ def layer_card(w, env, tasks=None, pkg_index=None):
         "intent": _s((env.get("design_spec") or {}).get("intent"), 200),
         "state": {"word": word, "why": why, "lifecycle": lc, "verdict": verdict, "scope": scope},
         "guide": {"question": guide.get("question", ""), "role": guide.get("role", ""),
-                  "role_label": ROLE_LABEL.get(guide.get("role", ""), guide.get("role", "")),
+                  "role_label": (ROLE_LABEL_EN if i18n.normalize_lang(lang) == "en" else ROLE_LABEL)
+                  .get(guide.get("role", ""), guide.get("role", "")),
                   "skills": guide.get("skills", []), "consumes": guide.get("consumes", ""),
                   "produces": guide.get("produces", ""), "human": bool(guide.get("human")),
                   "needs_test": bool(guide.get("needs_test")),
@@ -3861,6 +4055,11 @@ def layer_card(w, env, tasks=None, pkg_index=None):
 STATE_WORD = {"passed": PASS_WORD, "failed": "有问题", "rejected": "已否决", "invalidated": "已作废",
               "superseded": "已作废", "needs_decision": "待人决定", "unresolved": "未验证",
               "draft": "未开始", "ready": "未开始", "running": "进行中", "validating": "进行中"}
+STATE_WORD_EN = {"passed": "verified", "failed": "failed", "rejected": "rejected",
+                 "invalidated": "invalidated", "superseded": "superseded",
+                 "needs_decision": "needs decision", "unresolved": "unverified",
+                 "draft": "not started", "ready": "not started", "running": "running",
+                 "validating": "running"}
 
 
 def _print_card(w, env):
@@ -3933,12 +4132,98 @@ def _print_card(w, env):
     return c
 
 
+def _print_card_en(w, env):
+    c = layer_card(w, env, lang="en")
+    g, iface = c["guide"], c["interface"]
+    state = STATE_WORD_EN.get(c["state"].get("lifecycle"), c["state"].get("word", ""))
+    print(f"# {c['layer']} {c['layer_name']} | {c['title']}")
+    print(f"State: {state}")
+    if (g.get("agent") or {}).get("name"):
+        a = g["agent"]
+        print(f"Layer agent: {a['name']} ({a['host_name']} | {a['file']})")
+    if c["iteration_label"] or c["task_id"]:
+        print(f"Belongs to: {c['iteration_label'] or ''} {c['task_id'] or ''}")
+    print("\n## What this layer is")
+    print(f"- Question: {g['question']}")
+    print(f"- Who: {g['role_label']} | discipline: {', '.join(g['skills'])}")
+    print(f"- Inputs: {g['consumes']} | must deliver: {g['produces']}")
+    print(f"- Gate: {'human sign-off; ' if g['human'] else ''}"
+          f"{'registered passing test required' if g['needs_test'] else 'no registered test required'}")
+    print(f"\n## Goal (invariant)\n{c['goal'] or '(not attached to a task)'}")
+    print("\n## Delivery (conclusions for downstream)"
+          + (" [no interface card; derived from existing fields]" if iface.get("derived") else ""))
+    print(f"- Question this layer answers: {iface.get('question') or '—'}")
+    for x in iface.get("takes") or []:
+        print(f"- Uses {_s(x.get('from'), 40)}: {x.get('statement')}")
+    for x in iface.get("gives") or []:
+        frame = f" | {x.get('frame')}" if x.get("frame") else ""
+        print(f"- {x.get('id')} [{TRUTH_LABEL_EN.get(x.get('truth'), x.get('truth'))}{frame}] {x['text']}")
+    for x in iface.get("open") or []:
+        print(f"- Open ({'human' if x.get('ask') == 'human' else 'next layer'}): {x['question']}")
+    if not iface.get("gives"):
+        print("- (nothing produced yet)")
+    if iface.get("limits"):
+        print("\n## Validity limits")
+        for x in iface["limits"]:
+            print(f"- {x}")
+    print("\n## Checks")
+    labels = {"deliverables": "Deliverables", "artifacts": "Evidence unchanged",
+              "upstream": "Upstream verified", "human": "Human sign-off",
+              "tests": "Verification run", "schema": "Schema"}
+    for ch in c["checks"]:
+        print(f"- {ch['mark']} {labels.get(ch['id'], ch['label'])}")
+    if c["reproduce_command"]:
+        print(f"\n- Reproduce: {c['reproduce_command']}")
+    print("\n## Human decisions")
+    if not c["receipts"]:
+        print("- (none)")
+    for r in c["receipts"][:6]:
+        outcome = "approved" if r.get("outcome") == "批准" else "rejected" if r.get("outcome") == "驳回" else "pending"
+        print(f"- {r.get('kind', '')}: {outcome} ({r.get('by', '')})")
+
+
 def cmd_card(w, args):
     env_path, env = w.resolve_pkg(args.pkg)
+    task, _ = w.iteration_of(env)
+    lang = i18n.normalize_lang(getattr(args, "lang", None) or i18n.task_lang(task))
+    if lang == "en":
+        return _print_card_en(w, env)
     return _print_card(w, env)
 
 
 def cmd_guide(w, args):
+    lang = i18n.normalize_lang(getattr(args, "lang", None) or os.environ.get("WF_LANG") or "zh")
+    if lang == "en":
+        print("What each layer answers, who does it, what it must deliver, and how the gate passes "
+              "(shared by the UI and `wf brief`).")
+        for L in ("L1", "L2", "L3", "L4", "L5", "L6", "L7", "L8"):
+            if getattr(args, "layer", None) and args.layer != L:
+                continue
+            g = LAYER_GUIDE_EN[L]
+            a = agent_of(L, "en")
+            a_sum = agent_summary(a, "en")
+            print(f"\n{L} {g['name']}: {g['question']}")
+            print(f"  Who: {a_sum['name']} ({ROLE_LABEL_EN.get(g['role'], g['role'])}) | definition {a_sum['file']} | host {a_sum['host_name']}")
+            print(f"  Discipline: {', '.join(x['name'] for x in a_sum['skills'])} | tools: {', '.join(x['name'] for x in a_sum['tools'])}")
+            print(f"  May write: {'; '.join(a_sum['writes'])}")
+            print(f"  Inputs: {g['consumes']} | must deliver: {g['produces']}")
+            print(f"  Deliverables: {', '.join(n for n, _ in g['deliverables'])}")
+            print(f"  Gate: {'human sign-off; ' if g['human'] else 'no human sign-off; '}"
+                  f"{'registered passing test required' if g['needs_test'] else 'no registered test required'}")
+        print("\nInterface card (five fields passed downstream):")
+        print('  {"question": "the question this layer answers (<=120 chars)",')
+        print('   "takes":  [{"from": "PKG-upstream", "statement": "S1"}],')
+        print(f'   "gives":  [{{"id": "S1", "text": "one-sentence conclusion (<= {IFACE_LIMITS["text"]} chars)", "truth": "observed|deduced|assumed",')
+        print('               "frame": "F0|F1|F2|F3", "evidence": ["RES-...", "ART-..."]}],')
+        print('   "open":   [{"question": "unresolved issue", "ask": "human|next"}],')
+        print('   "limits": ["validity boundary"]}')
+        print("  observed / deduced / assumed; an 'observed' conclusion must point to a registered passing RES.")
+        print("\nOrchestrator (dispatch and check only):")
+        o = agent_defs("en")["orchestrator"]
+        print(f"  {o['name']} (host {o['host_name']} | definition platform/agents/{o['file']})")
+        print(f"  Discipline: {', '.join(o.get('skills', []))} | tools: {', '.join(o.get('tools', []))}")
+        print("  Procedure: platform/methodology/orchestration.md (projected as skill flow-orchestration)")
+        return {"layers": LAYER_GUIDE_EN, "agents": agent_defs("en")}
     print("每一层回答什么、由谁做、必须交出什么、怎样算核对通过（界面与 wf brief 共用这一份）")
     for L in ("L1", "L2", "L3", "L4", "L5", "L6", "L7", "L8"):
         if getattr(args, "layer", None) and args.layer != L:
@@ -4143,6 +4428,21 @@ LAYER_RULE_DOC = {
            "validity_scope 非空", "无校准证据禁 hardware_supported",
            "实测结论引用本层或直接上游的 pass RES", "决策（人签字）"],
 }
+LAYER_RULE_DOC_EN = {
+    "L1": ["payload.benchmarks >= 1", "metric_definitions: name + definition + unit",
+           "baseline_refs >= 1", "data_quality report"],
+    "L2": ["proposition quartet (statement/predicted_direction/failure_condition/validity_scope)",
+           "experiment_matrix >= 1", "alternative_explanations >= 1 (excluded where possible)",
+           "attribution_verdict in model_supported/rejected/unresolved", ">= 1 passing test"],
+    "L3": ["candidates >= 1: candidate_id + expected_mechanism + targets_bottleneck (points to an L2 package)"],
+    "L4": ["contract_manifest.interfaces >= 1", "each resource_param has a verification state"],
+    "L5": ["rtl_modules >= 1 (name + source_artifact)", "testbench_refs >= 1", ">= 1 passing test"],
+    "L6": ["each simobject_mappings entry has simobject + rtl_module + tick_rules", ">= 1 passing test"],
+    "L7": ["entry_refs/scripts >= 1", "environment non-empty", "reproduce_command runs verbatim", ">= 1 passing test"],
+    "L8": ["each conclusion has model_causal_status + hardware_evidence_status",
+           "validity_scope non-empty", "hardware_supported is forbidden without calibration evidence",
+           "measured conclusions cite a passing RES from this layer or direct upstream", "human decision"],
+}
 
 
 def cmd_next(w, args):
@@ -4237,6 +4537,10 @@ def cmd_brief(w, args):
 def _print_brief(w, args):
     """工作简报的人读正文（cmd_brief 的打印部分）。"""
     env_path, env = w.resolve_pkg(args.pkg)
+    task, _ = w.iteration_of(env)
+    lang = i18n.normalize_lang(getattr(args, "lang", None) or i18n.task_lang(task))
+    if lang == "en":
+        return _print_brief_en(w, env)
     layer = env["identity"]["layer_id"]
     role = LAYER_AGENT.get(layer, "-")
     p = env["payload"]
@@ -4318,6 +4622,92 @@ def _print_brief(w, args):
     print("2. 填 envelope（payload / interface / provenance.parent_package_refs）")
     print("3. 挂测试与决定（如上层要求）")
     print(f"4. 核对：wf gate {env['identity']['package_id']}（未过=未交付）；`wf card <pkg>` 可看人读的卡片")
+
+
+# ---------------------------------------------------------------- 命令实现
+
+
+def _print_brief_en(w, env):
+    layer = env["identity"]["layer_id"]
+    ds = env.get("design_spec", {})
+    by_id = {e["identity"]["package_id"]: e for _, e in w.find_packages()}
+    a = agent_of(layer, "en")
+    card = layer_card(w, env, w.tasks(), lang="en")
+    guide = card["guide"]
+    role_label = ROLE_LABEL_EN.get(guide.get("role"), guide.get("role", ""))
+    state = STATE_WORD_EN.get(card["state"].get("lifecycle"), card["state"].get("word", ""))
+    print(f"# Work brief: {env['identity']['package_id']}")
+    print(f"- Layer: {layer} ({env['identity'].get('layer_name')}) | lead role: **{role_label}**")
+    print(f"- Layer agent: **{a['name']}** (host {a['host_name']} | definition platform/agents/{a['file']})")
+    print(f"- Before starting: `export WF_ACTOR=layer:{layer}` — a layer agent never signs for the human")
+    print(f"- Title: {env['identity']['title']} | owner: {env['identity'].get('owner_agent') or 'unclaimed'}")
+    print(f"- Intent: {ds.get('intent', '')}")
+    if ds.get("assumptions"):
+        print(f"- Assumptions: {'; '.join(ds['assumptions'])}")
+    if ds.get("constraints"):
+        print(f"- Constraints: {'; '.join(ds['constraints'])}")
+
+    print(f"\n## Goal (invariant, original wording)\n{card['goal'] or '(package is not attached to a task)'}")
+    print("\n## What this layer is")
+    print(f"- Question: {guide['question']}")
+    print(f"- Who: {a['name']} ({role_label}) | discipline: {', '.join(guide['skills'])}")
+    print(f"- Inputs: {guide['consumes']} | must deliver: {guide['produces']}")
+    gate_req = []
+    if guide["human"]:
+        gate_req.append("human sign-off")
+    gate_req.append("a registered passing test" if guide["needs_test"] else "no registered test required")
+    print(f"- Gate requirement: {', '.join(gate_req)}")
+
+    parents = env.get("provenance", {}).get("parent_package_refs", [])
+    if parents:
+        print("\n## Upstream interface cards (consume only verified upstream)")
+        for pid in parents:
+            pe = by_id.get(pid)
+            if not pe:
+                print(f"- {pid}: upstream package not found")
+                continue
+            pc = layer_card(w, pe, w.tasks(), lang="en")
+            pc_state = STATE_WORD_EN.get(pc["state"].get("lifecycle"), pc["state"].get("word", ""))
+            print(f"### {pid} — {pc_state} | {pc['title']}")
+            for g in pc["interface"].get("gives", []):
+                frame = f" | {g['frame']}" if g.get("frame") else ""
+                print(f"- {g['id']} [{TRUTH_LABEL_EN.get(g['truth'], g['truth'])}{frame}] {g['text']}")
+            for o in pc["interface"].get("open", []):
+                if o.get("ask") != "human":
+                    print(f"- Open for downstream: {o['question']}")
+            for lim in pc["interface"].get("limits", []):
+                print(f"- Limit: {lim}")
+            if pc["interface"].get("derived"):
+                print("- (upstream is an older package; the card is derived from its existing fields)")
+
+    print(f"\n## Current state\n- {state}")
+    print("\n## Must deliver (checked by the gate)")
+    for name in guide["deliverables"]:
+        print(f"- [ ] {name}")
+    req = (env.get("payload") or {}).get("_template_required") or []
+    if req:
+        print("\n## Template-required fields")
+        for k in req:
+            print(f"- [ ] payload.{k}")
+
+    if _is_new_package(env):
+        print("\n## Layer interface card (write into envelope.interface; missing or invalid fails the gate)")
+        print(f"- question: the question this layer answers (≤{IFACE_LIMITS['question']} chars)")
+        print("- takes: which upstream conclusion IDs were used (e.g. S1)")
+        print(f"- gives: 1–{IFACE_GIVES_MAX} one-sentence conclusions (≤{IFACE_LIMITS['text']} chars each); "
+              "an 'observed' conclusion must point to a registered passing RES")
+        print("- open: unresolved issues, stating whether a human or the next layer owns them")
+        print("- limits: validity boundary")
+        print("- The layer cannot pass while upstream is unverified. Skeleton: `wf guide`")
+    if guide["human"]:
+        print("\n- Human sign-off: after finishing, run `wf decide` (reviewer=pending-user; --summary states the decision)")
+    if guide["needs_test"]:
+        print("- Test evidence: `wf test-register --pkg … --file def.json --run-artifact <stats> --verdict pass`")
+    print("\n## Delivery actions")
+    print("1. Register evidence: wf register-artifact <path> --type <type>")
+    print("2. Fill the envelope (payload / interface / provenance.parent_package_refs)")
+    print("3. Attach tests and decisions when required")
+    print(f"4. Gate: wf gate {env['identity']['package_id']} (not passed = not delivered); `wf card <pkg>` shows the human card")
 
 
 # ---------------------------------------------------------------- 命令实现
@@ -5241,10 +5631,13 @@ def cmd_state_export(w, args):
                 own_p = [e["identity"]["package_id"] for e in nd["own"]]
                 reused_p = [e["identity"]["package_id"] for e in nd["reused"]]
                 words = [entry_by_id[p]["state"] for p in own_p + reused_p]
-                nodes.append({"layer": nd["layer"], "name": nd["name"], "alias": nd["alias"],
+                node_lang = i18n.task_lang(t)
+                guide = LAYER_GUIDE_EN if node_lang == "en" else LAYER_GUIDE
+                nodes.append({"layer": nd["layer"], "name": guide.get(nd["layer"], {}).get("name", nd["name"]),
+                              "alias": nd["alias"],
                               "own": own_p, "reused": reused_p,
                               "state": worst_state(words) if words else "未开始",
-                              "agent": agent_summary(agent_of(nd["layer"]))["name"]
+                              "agent": agent_summary(agent_of(nd["layer"], node_lang), node_lang)["name"]
                               if nd["layer"] in LAYER_DIR else None})
             it_views.append({
                 "iteration_id": it.get("iteration_id"), "seq": it.get("seq"),
@@ -5263,6 +5656,7 @@ def cmd_state_export(w, args):
         live_its = [i for i in its if i.get("status") in TASK_LIVE]
         task_views.append({
             "task_id": t["task_id"], "title": t.get("title", ""),
+            "language": i18n.task_lang(t),
             "flow_template": t.get("flow_template") or (its[-1].get("flow_template") if its else ""),
             "template_label": template_label(t.get("flow_template") or (its[-1].get("flow_template") if its else "")),
             "status": t.get("status", "draft"),
@@ -6194,6 +6588,9 @@ def cmd_task_new(w, args):
         raise SystemExit(f"错误：任务已存在：{task_id}，换 --slug")
     ts, status = now(), ("active" if signer else "draft")
     who = args.agent or signer
+    lang = i18n.normalize_lang(getattr(args, "lang", "") or i18n.DEFAULT_LANG)
+    iteration_label = "Iteration 1" if lang == "en" else "迭代 1"
+    iteration_reason = "First iteration" if lang == "en" else "首轮"
     # 冻结输入清单：这个任务立项时对着哪份归类清单、哪些案例。之后清单或数据变了，这里不变。
     for b in benchmarks:
         if b.get("manifest_artifact"):
@@ -6202,26 +6599,36 @@ def cmd_task_new(w, args):
                               "case_ids": list(b.get("case_ids") or []) or None, "frozen_at": ts}
     task = {
         "task_id": task_id, "schema_version": "1.1", "namespace": DEFAULT_NAMESPACE,
-        "title": title, "status": status, "goal": {"statement": statement},
+        "title": title, "status": status, "language": lang, "goal": {"statement": statement},
         "benchmarks": benchmarks, "flow_template": template,
         "charter_decision_id": "", "iterations": [],
         "created_at": ts, "created_by": who, "updated_at": ts, "note": args.note or "",
     }
     if layered:
         task["iterations"].append({
-            "iteration_id": f"ITER-{slug}-1", "seq": 1, "label": "迭代 1",
-            "status": status, "title": "迭代 1", "reason": "首轮", "started_at": ts,
+            "iteration_id": f"ITER-{slug}-1", "seq": 1, "label": iteration_label,
+            "status": status, "title": iteration_label, "reason": iteration_reason, "started_at": ts,
             "entry_decision_id": "", "package_ids": [], "flow_template": template,
             "created_at": ts, "created_by": who,
         })
     task = w.save_task(task)
+    if lang == "en":
+        charter_text = (f"Goal: {statement}\nTemplate: {template}\nBenchmark: "
+                        + ", ".join(b["name"] + (f" ({len(b['case_ids'])} cases selected)"
+                                                if b.get("case_ids") else "") for b in benchmarks))
+        charter_summary = f"Task charter: {title}"
+        charter_scope = f"{task_id} task charter"
+    else:
+        charter_text = (f"目标：{statement}\n模板：{template}\nbenchmark：" + "、".join(
+            b["name"] + (f"（选中案例 {len(b['case_ids'])} 个）" if b.get("case_ids") else "")
+            for b in benchmarks))
+        charter_summary = f"任务章程：{title}"
+        charter_scope = f"{task_id} 任务章程"
     rec = w.add_decision(
-        "select", f"目标：{statement}\n模板：{template}\nbenchmark：" + "、".join(
-            b["name"] + (f"（选中案例 {len(b['case_ids'])} 个）" if b.get("case_ids") else "") for b in benchmarks),
-        "high", signer or "pending-user",
-        summary=f"任务章程：{title}"[:DECISION_SUMMARY_MAX],
+        "select", charter_text, "high", signer or "pending-user",
+        summary=charter_summary[:DECISION_SUMMARY_MAX],
         evidence_refs=[r for b in benchmarks for r in b["artifact_refs"]],
-        scope=f"{task_id} 任务章程", agent=args.agent, task_id=task_id)
+        scope=charter_scope, agent=args.agent, task_id=task_id)
     task["charter_decision_id"] = rec["decision_id"]
     w.add_edge_safe(task_id, rec["decision_id"], "decided_by", note="charter", agent=args.agent)
     created = []
@@ -6233,23 +6640,48 @@ def cmd_task_new(w, args):
         # 任务记录里要能直接列出这一轮的包，而不是只靠 provenance 反查
         task["iterations"][0]["package_ids"] = list(created)
     w.save_task(task)
-    print(f"已立项：{task_id}（{status}）—— {title}")
-    print(f"目标（不变量）：{statement}")
-    print(f"模板：{template}｜benchmark：{', '.join(b['name'] for b in benchmarks)}")
-    if signer:
-        print(f"  章程决策：{rec['decision_id']}（已签：{signer}）")
+    if lang == "en":
+        print(i18n.t("task.created", lang, task_id=task_id,
+                     status=i18n.t(f"task.status.{status}", lang), title=title))
+        print(i18n.t("task.goal", lang, goal=statement))
+        print(i18n.t("task.template", lang, template=template,
+                     benchmarks=", ".join(b["name"] for b in benchmarks)))
+        if signer:
+            print("  " + i18n.t("task.charter_signed", lang,
+                                decision_id=rec["decision_id"], signer=signer))
+        else:
+            print("  " + i18n.t("task.charter_pending", lang,
+                                decision_id=rec["decision_id"]))
+        if created:
+            print("  " + i18n.t("task.created_packages", lang, count=len(created),
+                                iteration_id=task["iterations"][0]["iteration_id"]))
+        elif not layered:
+            print("  " + i18n.t("task.no_layers", lang))
+        elif task["iterations"]:
+            print("  " + i18n.t("task.no_packages", lang,
+                                iteration_id=task["iterations"][0]["iteration_id"]))
     else:
-        print(f"  章程决策：{rec['decision_id']}（待批：wf approve {rec['decision_id']} --as <署名> --note <核对了什么>）")
-    if created:
-        print(f"  已生成迭代 1 的 {len(created)} 个层包；下一步：wf next --iteration {task['iterations'][0]['iteration_id']}")
-    elif not layered:
-        print("  该模板不走层：没有层包；记下 benchmark 的结果后由人封板（wf task-seal）")
-    elif task["iterations"]:
-        print("  迭代 1 尚无层包：用 wf new-pkg --iteration " + task["iterations"][0]["iteration_id"]
-              + " --layer … --slug … 逐层建包")
+        print(f"已立项：{task_id}（{status}）—— {title}")
+        print(f"目标（不变量）：{statement}")
+        print(f"模板：{template}｜benchmark：{', '.join(b['name'] for b in benchmarks)}")
+        if signer:
+            print(f"  章程决策：{rec['decision_id']}（已签：{signer}）")
+        else:
+            print(f"  章程决策：{rec['decision_id']}（待批：wf approve {rec['decision_id']} --as <署名> --note <核对了什么>）")
+        if created:
+            print(f"  已生成迭代 1 的 {len(created)} 个层包；下一步：wf next --iteration {task['iterations'][0]['iteration_id']}")
+        elif not layered:
+            print("  该模板不走层：没有层包；记下 benchmark 的结果后由人封板（wf task-seal）")
+        elif task["iterations"]:
+            print("  迭代 1 尚无层包：用 wf new-pkg --iteration " + task["iterations"][0]["iteration_id"]
+                  + " --layer … --slug … 逐层建包")
     # 提醒只给调用方（命令行 / 服务端 / 界面）看，不写进任务记录
-    task["_warnings"] = ([f"目标里出现了过程要求：{'、'.join(hits)}。流程由模板决定；"
-                          "目标该写要解决的具体问题（症状、期望、边界）。"] if hits else []) + bwarns
+    warn = (f"Goal contains process requirements: {', '.join(hits)}. The template decides the process; "
+            "the goal should describe the concrete problem (symptom, expectation, boundary)."
+            if lang == "en" else
+            f"目标里出现了过程要求：{'、'.join(hits)}。流程由模板决定；"
+            "目标该写要解决的具体问题（症状、期望、边界）。")
+    task["_warnings"] = ([warn] if hits else []) + bwarns
     return task
 
 
@@ -6530,8 +6962,45 @@ def cmd_task_list(w, args):
     return tasks
 
 
+def _task_show_en(w, task):
+    if task.get("archived"):
+        print(f"(archived; hidden from the UI and exports. Reason: {task.get('archived_reason') or '—'}; "
+              f"restore with wf task-archive --task {task['task_id']} --restore)")
+    print(f"# {task.get('title', '')} ({task['task_id']} | {task.get('status')} | template: {task.get('flow_template', '')})")
+    print(f"Goal (invariant): {(task.get('goal') or {}).get('statement', '')}")
+    for b in task.get("benchmarks", []):
+        print(f"  benchmark: {b.get('name')} — {b.get('kind') or '—'} {' '.join(b.get('artifact_refs', []))}")
+    pending = {d["decision_id"] for d in w.pending_decisions()}
+    decisions = w.decisions()
+    tasks = w.tasks()
+    for it in sorted(task.get("iterations", []), key=lambda i: i.get("seq", 0)):
+        print(f"\n{it.get('label')} ({it.get('status')}, {it.get('started_at', '')})"
+              + (f" — {it.get('reason')}" if it.get("reason") else ""))
+        layers = w.iteration_layers(task, it)
+        for L in ("L1", "L2", "L3", "L4", "L5", "L6", "L7", "L8"):
+            for kind in ("own", "reused"):
+                for e in layers[L][kind]:
+                    c = layer_card(w, e, tasks, lang="en")
+                    pend = sum(1 for r in c["receipts"] if r["pending"])
+                    state = STATE_WORD_EN.get(c["state"].get("lifecycle"), c["state"].get("word", ""))
+                    print(f"  {L} {'reused' if kind == 'reused' else 'own'}  [{state}]  "
+                          f"{e['identity']['package_id']}  {e['identity'].get('title', '')[:44]}"
+                          f" | conclusions {len(c['interface'].get('gives', []))} | pending {pend}")
+        if it.get("entry_decision_id") in pending:
+            print(f"  ! iteration-entry decision {it['entry_decision_id']} is pending")
+    print("\nTask decisions (charter / iteration / seal):")
+    for d in sorted(decisions.values(), key=lambda d: d.get("decided_at", "")):
+        if d.get("task_id") == task["task_id"]:
+            mark = "pending" if d["decision_id"] in pending else d.get("reviewer", "")
+            print(f"  {d['decision_id']} [{mark}] {decision_headline(d, decisions.get)[0]}")
+    return task
+
+
 def cmd_task_show(w, args):
     task = w.find_task(args.task)
+    lang = i18n.task_lang(task)
+    if lang == "en":
+        return _task_show_en(w, task)
     if task.get("archived"):
         print(f"（已归档：不在界面与导出里呈现。原因：{task.get('archived_reason') or '—'}；"
               f"wf task-archive --task {task['task_id']} --restore 可恢复）")
@@ -6939,6 +7408,8 @@ def build_parser():
                    help="题集里选哪些案例：benchmark名:案例编号（可多条；不写=全部）")
     s.add_argument("--template", default=default_template(), choices=template_ids(),
                    help="流程模板：任务长什么样只由它决定")
+    s.add_argument("--lang", choices=["zh", "en"], default="zh",
+                   help="工作语言：zh 中文 / en English；驱动 agent 提示、简报、核对与报告")
     s.add_argument("--create", action="store_true", help="按模板生成本迭代的层包")
     s.add_argument("--owner", default="")
     s.add_argument("--as", dest="as", default="", help="章程署名；不给则章程待批（pending-user）")
