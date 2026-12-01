@@ -5081,9 +5081,10 @@ def cmd_invalidate(w, args):
 
 
 def cmd_status(w, args):
+    lang = i18n.normalize_lang(getattr(args, "lang", None) or os.environ.get("WF_LANG") or "zh")
     pkgs = w.find_packages(domain=args.domain, layer=args.layer)
     if not pkgs:
-        print("（无层包）")
+        print("(no packages)" if lang == "en" else "（无层包）")
         return
     print(f"{'package_id':44} {'verdict':14} {'status':14} title")
     print("-" * 110)
@@ -5094,7 +5095,8 @@ def cmd_status(w, args):
         print(f"{i['package_id']:44} {v.get('aggregate_verdict', '?'):14} {l['status']:14} {i['title']}")
     # 决策队列（只显示仍被存活包引用的决策；已删包的历史决策留档不出队）
     pending = w.pending_decisions()
-    print(f"\n待人类批准的决策（reviewer=pending-user，未被 superseded）：{len(pending)} 条")
+    print(f"\n待人类批准的决策（reviewer=pending-user，未被 superseded）：{len(pending)} 条" if lang != "en"
+          else f"\nPending human decisions (reviewer=pending-user, not superseded): {len(pending)}")
     for d in pending[:20]:
         print(f"  {d['decision_id']}  [{d['decision_type']}] {d['rationale'][:60]}")
     # DAG 摘要（跳过引用已删除包的历史边——store 边保留作审计）
@@ -5102,7 +5104,7 @@ def cmd_status(w, args):
     edges = [e for e in w.graph()
              if e["from"].startswith("PKG-") and e["to"].startswith("PKG-")
              and e["from"] in live_pkgs and e["to"] in live_pkgs]
-    print(f"\n包间 DAG 边：{len(edges)} 条")
+    print(f"\n包间 DAG 边：{len(edges)} 条" if lang != "en" else f"\nPackage DAG edges: {len(edges)}")
     if args.mermaid:
         print("\n```mermaid")
         print("flowchart LR")
@@ -6956,9 +6958,15 @@ def cmd_task_list(w, args):
         return tasks
     for t in tasks:
         its = sorted(t.get("iterations", []), key=lambda i: i.get("seq", 0))
-        it_desc = "、".join(f"{i.get('label')}({i.get('status')})" for i in its) or "不走层"
-        print(f"{t['task_id']}  [{t.get('status')}｜{t.get('flow_template', '')}]  {t.get('title', '')}")
-        print(f"    {it_desc}｜benchmark：{', '.join(b['name'] for b in t.get('benchmarks', [])) or '—'}")
+        lang = i18n.task_lang(t)
+        if lang == "en":
+            it_desc = ", ".join(f"{i.get('label')} ({i.get('status')})" for i in its) or "no layers"
+            print(f"{t['task_id']}  [{t.get('status')} | {t.get('flow_template', '')}]  {t.get('title', '')}")
+            print(f"    {it_desc} | benchmark: {', '.join(b['name'] for b in t.get('benchmarks', [])) or '—'}")
+        else:
+            it_desc = "、".join(f"{i.get('label')}({i.get('status')})" for i in its) or "不走层"
+            print(f"{t['task_id']}  [{t.get('status')}｜{t.get('flow_template', '')}]  {t.get('title', '')}")
+            print(f"    {it_desc}｜benchmark：{', '.join(b['name'] for b in t.get('benchmarks', [])) or '—'}")
     return tasks
 
 

@@ -243,25 +243,29 @@ def job_detail(job_id):
     return job
 
 
-def guide():
+def guide(lang="zh"):
     """每层的固定说明（界面与 wf brief 共用这一份）、每层的 agent 定义，以及几个标记的人读含义。
     agent 带正文：界面可以展开完整定义，人看得到这一层要做什么、用什么、不许做什么。"""
     wfmod, w = _import_wf()
-    defs = wfmod.agent_defs()
+    lang = wfmod.i18n.normalize_lang(lang)
+    defs = wfmod.agent_defs(lang)
+    guide_map = wfmod.LAYER_GUIDE_EN if lang == "en" else wfmod.LAYER_GUIDE
+    role_map = wfmod.ROLE_LABEL_EN if lang == "en" else wfmod.ROLE_LABEL
+    truth_map = wfmod.TRUTH_LABEL_EN if lang == "en" else wfmod.TRUTH_LABEL
     layers = []
-    for L, g in wfmod.LAYER_GUIDE.items():
+    for L, g in guide_map.items():
         a = defs["layers"][L]
         layers.append({"layer": L, "name": g["name"], "question": g["question"], "role": g["role"],
-                       "role_label": wfmod.ROLE_LABEL.get(g["role"], g["role"]),
+                       "role_label": role_map.get(g["role"], g["role"]),
                        "skills": list(a.get("skills", [])), "consumes": g["consumes"],
                        "produces": g["produces"],
                        "human": bool(g["human"]), "needs_test": bool(g["needs_test"]),
                        "deliverables": [name for name, _ in g["deliverables"]],
-                       "agent": dict(wfmod.agent_summary(a), body=a["body"])})
+                       "agent": dict(wfmod.agent_summary(a, lang), body=a["body"])})
     orch = defs["orchestrator"]
     return {"layers": layers,
-            "orchestrator": dict(wfmod.agent_summary(orch), body=orch["body"]),
-            "truth": wfmod.TRUTH_LABEL, "frames": wfmod.FRAME_LABEL,
+            "orchestrator": dict(wfmod.agent_summary(orch, lang), body=orch["body"]),
+            "truth": truth_map, "frames": wfmod.FRAME_LABEL,
             "strength": wfmod.STRENGTH_LABEL, "states": wfmod.STATE_ORDER,
             "interface": {"limits": wfmod.IFACE_LIMITS, "gives_max": wfmod.IFACE_GIVES_MAX}}
 
@@ -887,6 +891,7 @@ def _h_task_new(w, wfmod, p):
         case=[f"{n}:{c}" for n, ids in (p.get("cases") or {}).items() if isinstance(ids, list) for c in ids],
         **{"as": p.get("as") or ""}, note=p.get("note") or "", agent=_agent(p)))
     return {"task_id": task["task_id"], "status": task["status"], "title": task["title"],
+            "language": task.get("language", "zh"),
             "flow_template": task.get("flow_template", ""), "warnings": task.get("_warnings", []),
             "charter_decision_id": task.get("charter_decision_id", ""),
             "iterations": [{"iteration_id": it["iteration_id"], "label": it["label"], "status": it["status"]}
@@ -1370,7 +1375,7 @@ class Handler(SimpleHTTPRequestHandler):
         elif path.startswith("/api/job/"):
             self._guard(job_detail, unquote(path[len("/api/job/"):]))
         elif path == "/api/guide":
-            self._guard(guide)
+            self._guard(guide, qs.get("lang", ["zh"])[0])
         elif path.startswith("/api/"):
             self._json({"error": f"未知端点：{path}"}, 404)
         else:

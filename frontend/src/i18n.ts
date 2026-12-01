@@ -54,12 +54,22 @@ export function useLang(): [Lang, (lang: Lang) => void] {
       // session-only
     }
     emit()
+    // Server-rendered guide/card prose is language-specific; reload so every page refetches it.
+    try {
+      window.location.reload()
+    } catch {
+      // test environment
+    }
   }, [])
   return [lang, setLang]
 }
 
 export function t(key: string, lang: Lang = cached): string {
   return MESSAGES[lang][key] ?? MESSAGES.zh[key] ?? key
+}
+
+export function getLang(): Lang {
+  return cached
 }
 
 export const MESSAGES: Record<Lang, Record<string, string>> = {

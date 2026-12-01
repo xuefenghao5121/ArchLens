@@ -1,6 +1,7 @@
 import { useCallback, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../../api/client'
+import { getLang } from '../../i18n'
 import type { ActionRequest, ActionResponse, WorkflowState } from '../../types'
 
 /** 全量状态。所有页面共用同一个缓存条目（queryKey ['state']）。 */
@@ -8,11 +9,14 @@ export function useStateQuery() {
   return useQuery<WorkflowState>({ queryKey: ['state'], queryFn: api.state })
 }
 
-export const CONFLICT_HINT = 'store 刚被别处改动；页面已刷新到最新状态，核对了现状之后再点一次（已填的内容还在）'
-
 export function actionError(r: { error?: string; message?: string}): string {
-  if (r.error === 'store_version_conflict') return CONFLICT_HINT
-  return (r.error ?? '执行失败') + (r.message ? ` — ${r.message}` : '')
+  const en = getLang() === 'en'
+  if (r.error === 'store_version_conflict') {
+    return en
+      ? 'The store changed elsewhere; the page has been refreshed. Re-check the current state and click again (your input is kept).'
+      : 'store 刚被别处改动；页面已刷新到最新状态，核对了现状之后再点一次（已填的内容还在）'
+  }
+  return (r.error ?? (en ? 'Action failed' : '执行失败')) + (r.message ? ` — ${r.message}` : '')
 }
 
 /**

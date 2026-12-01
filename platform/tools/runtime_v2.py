@@ -84,9 +84,32 @@ FINISH_TOOL = {"type": "function", "function": {
     "parameters": {"type": "object", "required": ["summary"], "properties": {
         "summary": {"type": "string"}}}}}
 
+TOOL_DESC_EN = {
+    "wf_brief": "Read-only layer brief: goal, layer question, upstream conclusions, deliverables, allowed write roots.",
+    "wf_previous": "Read-only payload, interface card, and artifacts of the previous same-layer package in this task/iteration.",
+    "wf_experience": "Read the latest completed run's summary, failed commands, key thoughts, and leftover artifacts/tests.",
+    "benchmark_list": "Global benchmark list: name, form, language, case counts, and how many cases were already exposed.",
+    "case_list": "List case directories available to this task.",
+    "case_inspect": "Read a case's meta/issue summary (read-only; golden/RESULT are hidden).",
+    "case_read": "Read an input file inside a case directory (read-only; golden/RESULT/patch are hidden).",
+    "environment_read": "Read this domain's environment.md quick reference (build/simulation commands and guardrails).",
+    "repo_list": "List a repository directory (read-only; defaults to the repository root).",
+    "repo_read": "Read a text file in the repository (read-only, truncated; golden/RESULT/case.json/secrets are hidden).",
+    "repo_grep": "Regex-search repository files and return path:line:text; use it to locate code instead of reading whole files.",
+    "wf_register_artifact": "Register a repository file as an artifact; returns ART id, hash, and path.",
+    "wf_payload_patch": "Merge fields into this layer's payload; L1 is whitelist-strict, L2-L8 return rule warnings, and the gate decides.",
+    "wf_interface_patch": "Write the interface card (question/takes/gives/open/limits) with reference and length validation.",
+    "wf_test_register": "Register a test definition; with run_artifact also register the run and its verdict.",
+    "wf_gate": "Run this layer's gate and return verdict plus blocking items; use it as a pre-finish self-check.",
+    "repo_write": "Write a repository file inside this layer's allowed roots.",
+    "run_command": "Run this layer's build/simulation/test command (controlled, not a general shell; signing/invalidation/platform config writes are rejected). The runtime preloads toolchain/env.sh, so use verilator/gem5 directly.",
+    "wf_contract_patch": "Write the L4 contract_manifest (manifest_id / interfaces / validity_scope, etc.).",
+}
 
-def _tool_schemas(layer):
+
+def _tool_schemas(layer, lang="zh"):
     """按层生成工具面：公共领域工具 + 本层允许的动作工具。"""
+    lang = wf.i18n.normalize_lang(lang)
     spec = LAYER_SPEC.get(layer, LAYER_SPEC["L1"])
     schemas = [
         {"type": "function", "function": {
@@ -186,7 +209,18 @@ def _tool_schemas(layer):
     if layer == "L1":
         # L1 只允许简报/案例输入，不给通用仓库读；这是 L1 红线的工具面实现。
         schemas = [s for s in schemas if s["function"]["name"] not in ("repo_list", "repo_read", "repo_grep")]
-    schemas.append(FINISH_TOOL)
+    if lang == "en":
+        for s in schemas:
+            name = s["function"]["name"]
+            if name in TOOL_DESC_EN:
+                s["function"]["description"] = TOOL_DESC_EN[name]
+        schemas.append({"type": "function", "function": {
+            "name": "finish", "description": "Call when this layer is done; summary states what was done, "
+                                             "what was checked, and what remains unresolved.",
+            "parameters": {"type": "object", "required": ["summary"], "properties": {
+                "summary": {"type": "string"}}}}})
+    else:
+        schemas.append(FINISH_TOOL)
     return schemas
 
 
@@ -1218,13 +1252,14 @@ def _build_graph(job, cfg, w, max_steps):
                               if lang == "en" else
                               "最后一步：不要再调用其他工具。总结做了什么、改了什么、跑了什么核对、"
                               "还差什么，然后调用 finish。")})
-            msg = v1._chat(cfg, messages, tools=[FINISH_TOOL],
+            finish_tool = _tool_schemas(job["layer"], lang)[-1]
+            msg = v1._chat(cfg, messages, tools=[finish_tool],
                            tool_choice={"type": "function", "function": {"name": "finish"}},
                            on_retry=on_retry)
         else:
-            msg = v1._chat(cfg, messages, tools=_tool_schemas(job["layer"]),
+            msg = v1._chat(cfg, messages, tools=_tool_schemas(job["layer"], lang),
                            tool_choice=force, on_retry=on_retry) if force else \
-                v1._chat(cfg, messages, tools=_tool_schemas(job["layer"]),
+                v1._chat(cfg, messages, tools=_tool_schemas(job["layer"], lang),
                          on_retry=on_retry)
         content = msg.get("content") or ""
         calls = msg.get("tool_calls") or []

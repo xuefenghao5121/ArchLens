@@ -2,6 +2,8 @@ import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../../api/client'
 import type { SkillShelfEntry, ToolPackEntry } from '../../types'
+import { useLang } from '../../i18n'
+import { COPY, fill } from '../../i18n/configPages'
 import { actionError, useAction } from '../shared/useAction'
 import { useOperator } from '../tasks/useOperator'
 import { ActionNotice, PageErr, PageLoad } from '../shared/ui'
@@ -11,6 +13,8 @@ type ToolDraft = { name: string; what: string; commands: string; ref: string }
 
 /** 货架：skills 只读（方法论投影），tools 可新建 / 编辑 / 删除（未被引用时）。 */
 export default function ShelfPage() {
+  const [lang] = useLang()
+  const c = COPY[lang]
   const [tab, setTab] = useState<'skills' | 'tools'>('skills')
   const skillsQ = useQuery({ queryKey: ['skills'], queryFn: api.skills })
   const toolsQ = useQuery({ queryKey: ['tools'], queryFn: api.tools })
@@ -39,8 +43,8 @@ export default function ShelfPage() {
   const saveTool = async () => {
     setMsg(null)
     if (!toolDraft) return
-    if (!operator.trim()) return setMsg({ kind: 'err', text: '请先在右上角填写操作人——保存工具包要记名' })
-    if (!toolDraft.name.trim() || !toolDraft.what.trim()) return setMsg({ kind: 'err', text: '工具包名与用途不能为空' })
+    if (!operator.trim()) return setMsg({ kind: 'err', text: c['shelf.needOperatorSave'] })
+    if (!toolDraft.name.trim() || !toolDraft.what.trim()) return setMsg({ kind: 'err', text: c['shelf.errName'] })
     const commands = toolDraft.commands.split('\n').map((s) => s.trim()).filter(Boolean)
     const resp = await run({
       action: 'toolpack_save', name: toolDraft.name.trim(), what: toolDraft.what.trim(),
@@ -49,31 +53,31 @@ export default function ShelfPage() {
     if (!resp.ok) return setMsg({ kind: 'err', text: actionError(resp) })
     setToolDraft(null)
     setEditingName(null)
-    setMsg({ kind: 'ok', text: `已保存 ${toolDraft.name.trim()}，并重投影宿主定义（运行中的会话需重启）。` })
+    setMsg({ kind: 'ok', text: fill(c['shelf.saved'], { name: toolDraft.name.trim() }) })
   }
 
   const deleteTool = async (t: ToolPackEntry) => {
     setMsg(null)
-    if (!operator.trim()) return setMsg({ kind: 'err', text: '请先在右上角填写操作人' })
-    if (t.used_by.length) return setMsg({ kind: 'err', text: `${t.name} 仍被 agent 使用，先在定义里去掉它` })
-    if (!window.confirm(`删除工具包 ${t.name}？历史快照会保留，可回滚。`)) return
+    if (!operator.trim()) return setMsg({ kind: 'err', text: c['shelf.needOperator'] })
+    if (t.used_by.length) return setMsg({ kind: 'err', text: fill(c['shelf.inUse'], { name: t.name }) })
+    if (!window.confirm(fill(c['shelf.confirmDelete'], { name: t.name }))) return
     const resp = await run({
       action: 'toolpack_delete', name: t.name, agent: operator.trim(), base_sha: toolsQ.data?.sha,
     })
     if (!resp.ok) return setMsg({ kind: 'err', text: actionError(resp) })
-    setMsg({ kind: 'ok', text: `已删除 ${t.name}，并重投影宿主定义。` })
+    setMsg({ kind: 'ok', text: fill(c['shelf.deleted'], { name: t.name }) })
   }
 
   return (
     <div>
       <div className="page-head">
-        <h1>技能与工具</h1>
+        <h1>{c['shelf.title']}</h1>
         <div className="head-actions">
           <div className="cfg-tabs">
-            <button className={'cfg-tab' + (tab === 'skills' ? ' active' : '')} onClick={() => setTab('skills')}>skills（{skills.length}）</button>
-            <button className={'cfg-tab' + (tab === 'tools' ? ' active' : '')} onClick={() => setTab('tools')}>工具包（{tools.length}）</button>
+            <button className={'cfg-tab' + (tab === 'skills' ? ' active' : '')} onClick={() => setTab('skills')}>{fill(c['shelf.tabSkills'], { n: skills.length })}</button>
+            <button className={'cfg-tab' + (tab === 'tools' ? ' active' : '')} onClick={() => setTab('tools')}>{fill(c['shelf.tabTools'], { n: tools.length })}</button>
           </div>
-          {tab === 'tools' && <button className="tf-btn primary" onClick={() => openTool()}>新建工具包</button>}
+          {tab === 'tools' && <button className="tf-btn primary" onClick={() => openTool()}>{c['shelf.newTool']}</button>}
         </div>
       </div>
 
@@ -82,8 +86,8 @@ export default function ShelfPage() {
       {tab === 'skills' && (
         <>
           <p className="cfg-lede">
-            技能是方法论的功能投影：<code>platform/methodology/*.md</code> 生成 <code>.agents/skills/*/SKILL.md</code>。
-            这里只读——改内容请改方法论源，再重跑 <code>python3 platform/tools/bind_hosts.py</code>，否则会被下一次投影覆盖。
+            {c['shelf.ledeSkills1']}<code>platform/methodology/*.md</code>{c['shelf.ledeSkills2']}<code>.agents/skills/*/SKILL.md</code>{c['shelf.ledeSkills3']}
+            <code>python3 platform/tools/bind_hosts.py</code>{c['shelf.ledeSkills4']}
           </p>
           {skillsQ.data.errors.length > 0 && (
             <ActionNotice kind="err"><ul>{skillsQ.data.errors.map((e) => <li key={e}>{e}</li>)}</ul></ActionNotice>
@@ -93,13 +97,13 @@ export default function ShelfPage() {
               <button type="button" className="cfg-card cfg-card-btn" key={s.name} onClick={() => setSkillView(s)}>
                 <h3>
                   <span className="mono">{s.name}</span>
-                  <span className={'cfg-badge' + (s.generated ? ' gen' : '')}>{s.generated ? 'GENERATED' : '手写'}</span>
+                  <span className={'cfg-badge' + (s.generated ? ' gen' : '')}>{s.generated ? c['shelf.generated'] : c['shelf.handwritten']}</span>
                 </h3>
-                <div className="cfg-meta">{s.what || '（无描述）'}</div>
+                <div className="cfg-meta">{s.what || c['shelf.noDescription']}</div>
                 <div className="cfg-tags">
                   {s.used_by.length
                     ? s.used_by.map((u) => <span className="tag" key={u.target}>{u.layer || u.target}</span>)
-                    : <span className="muted small">未被任何 agent 使用</span>}
+                    : <span className="muted small">{c['shelf.unusedByAgent']}</span>}
                 </div>
               </button>
             ))}
@@ -110,8 +114,7 @@ export default function ShelfPage() {
       {tab === 'tools' && (
         <>
           <p className="cfg-lede">
-            工具包是 agent 定义里 <code>tools</code> 能引用的全部命令集合。改用途或命令后，会重新投影宿主定义；
-            仍被 agent 引用的包不能删。
+            {c['shelf.ledeTools1']}<code>tools</code>{c['shelf.ledeTools2']}
           </p>
           {toolsQ.data.errors.length > 0 && (
             <ActionNotice kind="err"><ul>{toolsQ.data.errors.map((e) => <li key={e}>{e}</li>)}</ul></ActionNotice>
@@ -124,17 +127,17 @@ export default function ShelfPage() {
                 <div className="cfg-tags">
                   {t.used_by.length
                     ? t.used_by.map((u) => <span className="tag" key={u.target}>{u.layer || u.target}</span>)
-                    : <span className="muted small">未被使用</span>}
+                    : <span className="muted small">{c['shelf.unused']}</span>}
                 </div>
                 {t.commands.length > 0 && (
-                  <div className="cfg-code">{t.commands.map((c) => <div key={c} className="mono small">{c}</div>)}</div>
+                  <div className="cfg-code">{t.commands.map((cmd) => <div key={cmd} className="mono small">{cmd}</div>)}</div>
                 )}
                 {t.ref && <div className="cfg-code mono small">ref: {t.ref}</div>}
                 <div className="cfg-entry-btns">
-                  <button className="tf-btn mini" onClick={() => openTool(t)}>编辑</button>
+                  <button className="tf-btn mini" onClick={() => openTool(t)}>{c['shelf.edit']}</button>
                   <button className="tf-btn mini danger" disabled={busy || t.used_by.length > 0}
-                    title={t.used_by.length ? '仍被 agent 使用' : '删除（历史快照保留）'}
-                    onClick={() => deleteTool(t)}>删除</button>
+                    title={t.used_by.length ? c['shelf.deleteInUse'] : c['shelf.deleteTitle']}
+                    onClick={() => deleteTool(t)}>{c['shelf.delete']}</button>
                 </div>
               </div>
             ))}
@@ -147,17 +150,17 @@ export default function ShelfPage() {
           <div className="cfg-viewer" onClick={(e) => e.stopPropagation()}>
             <div className="tf-head">
               <h2>{skillView.name}</h2>
-              <button className="tf-close" onClick={() => setSkillView(null)}>关闭</button>
+              <button className="tf-close" onClick={() => setSkillView(null)}>{c['btn.close']}</button>
             </div>
             <div className="cfg-tags" style={{ marginBottom: 8 }}>
-              <span className={'cfg-badge' + (skillView.generated ? ' gen' : '')}>{skillView.generated ? 'GENERATED' : '手写'}</span>
+              <span className={'cfg-badge' + (skillView.generated ? ' gen' : '')}>{skillView.generated ? c['shelf.generated'] : c['shelf.handwritten']}</span>
               {skillView.used_by.map((u) => <span className="tag" key={u.target}>{u.name || u.target}</span>)}
             </div>
             <p className="cfg-lede" style={{ margin: '0 0 10px' }}>{skillView.description}</p>
             <div className="cfg-hint">
               {skillView.generated
-                ? <>方法论源：<code>{skillView.source}</code>。改源后重跑 <code>python3 platform/tools/bind_hosts.py</code>；技能页只读。</>
-                : <>手写 skill：<code>.agents/skills/{skillView.dir}/SKILL.md</code>。本页只读。</>}
+                ? <>{c['shelf.sourcePrefix']}<code>{skillView.source}</code>{c['shelf.sourceMid']}<code>python3 platform/tools/bind_hosts.py</code>{c['shelf.readOnly']}</>
+                : <>{c['shelf.handwrittenPrefix']}<code>.agents/skills/{skillView.dir}/SKILL.md</code>{c['shelf.handwrittenTail']}</>}
             </div>
             <pre className="cfg-pre" style={{ marginTop: 10 }}>{skillView.body}</pre>
           </div>
@@ -168,33 +171,33 @@ export default function ShelfPage() {
         <div className="modal-mask" onClick={() => setToolDraft(null)}>
           <div className="task-form" onClick={(e) => e.stopPropagation()}>
             <div className="tf-head">
-              <h2>{editingName ? `编辑工具包 ${editingName}` : '新建工具包'}</h2>
-              <button className="tf-close" onClick={() => setToolDraft(null)}>关闭</button>
+              <h2>{editingName ? fill(c['shelf.editTool'], { name: editingName }) : c['shelf.newTool']}</h2>
+              <button className="tf-close" onClick={() => setToolDraft(null)}>{c['btn.close']}</button>
             </div>
-            <p className="tf-sub">名字创建后不可改（agent 定义按名字引用）；用途会进 agent 的悬浮提示与宿主投影。</p>
+            <p className="tf-sub">{c['shelf.modalLead']}</p>
             <div className="cfg-form">
               <div className="cfg-two">
-                <label>名字
+                <label>{c['shelf.formName']}
                   <input className="mono" value={toolDraft.name} disabled={!!editingName}
-                    placeholder="如 test:pack" onChange={(e) => setToolDraft({ ...toolDraft, name: e.target.value })} />
+                    placeholder={c['shelf.formNamePlaceholder']} onChange={(e) => setToolDraft({ ...toolDraft, name: e.target.value })} />
                 </label>
-                <label>用途（一句话）
-                  <input value={toolDraft.what} placeholder="如 判例库情境检索"
+                <label>{c['shelf.formPurpose']}
+                  <input value={toolDraft.what} placeholder={c['shelf.formPurposePlaceholder']}
                     onChange={(e) => setToolDraft({ ...toolDraft, what: e.target.value })} />
                 </label>
               </div>
-              <label>命令（每行一条；与 ref 至少给一个）
+              <label>{c['shelf.formCommands']}
                 <textarea className="mono" rows={4} value={toolDraft.commands}
                   placeholder={'python3 platform/tools/wf.py guide'}
                   onChange={(e) => setToolDraft({ ...toolDraft, commands: e.target.value })} />
               </label>
-              <label>领域引用（可选；领域相关的命令指向 environment.md）
-                <input value={toolDraft.ref} placeholder="domains/<领域>/environment.md"
+              <label>{c['shelf.formRef']}
+                <input value={toolDraft.ref} placeholder={c['shelf.formRefPlaceholder']}
                   onChange={(e) => setToolDraft({ ...toolDraft, ref: e.target.value })} />
               </label>
               <div className="form-btns">
-                <button className="tf-btn primary" disabled={busy} onClick={saveTool}>{busy ? '保存中…' : '保存'}</button>
-                <button className="tf-btn" onClick={() => setToolDraft(null)}>取消</button>
+                <button className="tf-btn primary" disabled={busy} onClick={saveTool}>{busy ? c['btn.saving'] : c['shelf.save']}</button>
+                <button className="tf-btn" onClick={() => setToolDraft(null)}>{c['btn.cancel']}</button>
               </div>
             </div>
           </div>

@@ -3,7 +3,9 @@ import { Link } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../../api/client'
 import type { FlowNode, GuideResponse as Guides, LayerPackageView } from '../../types'
-import { ITER_STATUS_META, iterationTitle } from '../../status'
+import { ITER_STATUS_META, iterStatusLabel, iterationTitle, layerName, stateWordLabel } from '../../status'
+import { useLang, type Lang } from '../../i18n'
+import { COPY, fill, iterationLabel } from '../../i18n/dashboardFlow'
 import { layerHref, useWork } from '../tasks/useWork'
 import { useOperator } from '../tasks/useOperator'
 import { actionError, useAction } from '../shared/useAction'
@@ -14,31 +16,30 @@ import WorkPicker from '../tasks/WorkPicker'
 import './flow.css'
 
 // 编排的是什么：先说清楚，再让人看图
-const LEGEND = '一轮迭代 = 流程模板里的一串框。每个框是一类 agent 的一次工作（观测、归因、方案……），' +
-  '箭头表示上游交给下游的东西：不是上游的全文，而是上游卡片上写明的几条结论和它们的证据。点任一框进入那一层。'
 
 type Form = 'iter_new' | 'iter_seal' | 'iter_abort' | 'task_seal' | null
 
-const FORM_TEXT: Record<Exclude<Form, null>, { title: string; hint: string; verb: string; done: string; signerHint?: string }> = {
-  iter_new: {
-    title: '开下一轮迭代', verb: '开下一轮',
-    hint: '写上一轮的结论：为什么还要再来一轮。新一轮的层包按同一条流程模板建好。',
-    signerHint: '不填则「开下一轮」先记为待人决定，批准后才开始。',
-    done: '已开下一轮：每一层的层包已按模板建好。',
-  },
-  iter_seal: { title: '结束这一轮', verb: '结束本轮', hint: '这一轮到这里为止，内容保留，可以接着开下一轮。', done: '这一轮已结束（已署名）。' },
-  iter_abort: { title: '终止这一轮', verb: '终止本轮', hint: '这一轮不再推进，内容保留但默认折叠。', done: '这一轮已终止（已署名）。' },
-  task_seal: { title: '封板任务', verb: '封板', hint: '任务到此为止（SHIP），还在进行的迭代一并结束。', done: '任务已封板（已署名）。' },
+function formText(which: Exclude<Form, null>, lang: Lang): { title: string; hint: string; verb: string; done: string; signerHint?: string } {
+  const c = COPY[lang]
+  return {
+    title: c[`flow.form.${which}.title`],
+    verb: c[`flow.form.${which}.verb`],
+    hint: c[`flow.form.${which}.hint`],
+    signerHint: which === 'iter_new' ? c['flow.form.iter_new.signerHint'] : undefined,
+    done: c[`flow.form.${which}.done`],
+  }
 }
 
 /** 流程里的一个框：这一层在本轮只有一个包时整个框可点；有多个包时在框内并列 */
-function NodeBox({ node, question, pkgOf, reusedOf, iterationId }: {
+function NodeBox({ node, question, pkgOf, reusedOf, iterationId, lang }: {
   node: FlowNode
   question: string
   pkgOf: (id: string) => LayerPackageView | undefined
   reusedOf: (id: string) => string | undefined
   iterationId: string
+  lang: Lang
 }) {
+  const c = COPY[lang]
   const pkgs = node.own.concat(node.reused).map(pkgOf).filter((p): p is LayerPackageView => !!p)
   const single = node.own.length === 1 && node.reused.length === 0 ? pkgs[0] : undefined
   const firstGive = (p: LayerPackageView) => p.card.interface.gives[0]?.text ?? ''
@@ -52,16 +53,16 @@ function NodeBox({ node, question, pkgOf, reusedOf, iterationId }: {
     >
       <div className="fnode-head">
         <span className="fnode-layer">
-          {node.layer} {node.name}
-          {node.agent && <span className="fnode-agent" title="这一层由一个独立的 agent 做，只拿开工简报">{node.agent}</span>}
+          {node.layer} {layerName(node.layer, lang)}
+          {node.agent && <span className="fnode-agent" title={c['flow.agentTitle']}>{node.agent}</span>}
         </span>
-        {pkgs.length ? <StateChip word={node.state} small /> : <span className="muted small">还没有层包</span>}
+        {pkgs.length ? <StateChip word={node.state} small /> : <span className="muted small">{c['flow.noPkgs']}</span>}
       </div>
       <div className="fnode-q">{question}</div>
       {single ? (
         <Link to={layerHref(single.package_id)} className="fnode-link" title={single.title}>
           <span className={'fnode-give' + (firstGive(single) ? '' : ' muted')}>
-            {firstGive(single) || (single.state === '未开始' ? '还没有产出' : '看这一层交出的结论')}
+            {firstGive(single) || (single.state === '未开始' ? c['flow.noOutput'] : c['flow.viewGive'])}
           </span>
           {whyOf(single) && <span className="fnode-why">{whyOf(single)}</span>}
         </Link>
@@ -72,7 +73,7 @@ function NodeBox({ node, question, pkgOf, reusedOf, iterationId }: {
               <Link to={layerHref(p.package_id)} title={p.title}>
                 <StateChip word={p.state} small />
                 <span className="fnode-item">{firstGive(p) || p.title}</span>
-                {reusedOf(p.package_id) && <span className="fnode-reuse">沿用 {reusedOf(p.package_id)}</span>}
+                {reusedOf(p.package_id) && <span className="fnode-reuse">{fill(c['flow.reused'], { ref: iterationLabel(reusedOf(p.package_id) ?? '', lang) })}</span>}
               </Link>
               {whyOf(p) && <div className="fnode-why">{whyOf(p)}</div>}
             </li>
@@ -80,19 +81,20 @@ function NodeBox({ node, question, pkgOf, reusedOf, iterationId }: {
         </ul>
       ) : (
         <Link className="fnode-new" to={`/layer/new?iteration=${encodeURIComponent(iterationId)}&layer=${node.layer}`}>
-          点这里生成本层的层包
+          {c['flow.newPkg']}
         </Link>
       )}
     </div>
   )
 }
 
-function Chain({ nodes, questions, pkgOf, reusedOf, iterationId }: {
+function Chain({ nodes, questions, pkgOf, reusedOf, iterationId, lang }: {
   nodes: FlowNode[]
   questions: Record<string, string>
   pkgOf: (id: string) => LayerPackageView | undefined
   reusedOf: (id: string) => string | undefined
   iterationId: string
+  lang: Lang
 }) {
   // 一行最多放四个框；超过就分成两行，行与行之间用「↓」表示结论接着往下交
   const n = nodes.length
@@ -112,7 +114,7 @@ function Chain({ nodes, questions, pkgOf, reusedOf, iterationId }: {
             {row.map((node, i) => (
               <div key={node.layer} className="fcell">
                 {i > 0 && <span className="farrow" aria-hidden>→</span>}
-                <NodeBox node={node} question={questions[node.layer] ?? ''} pkgOf={pkgOf} reusedOf={reusedOf} iterationId={iterationId} />
+                <NodeBox node={node} question={questions[node.layer] ?? ''} pkgOf={pkgOf} reusedOf={reusedOf} iterationId={iterationId} lang={lang} />
               </div>
             ))}
           </div>
@@ -123,31 +125,32 @@ function Chain({ nodes, questions, pkgOf, reusedOf, iterationId }: {
 }
 
 /** 每一层由谁做、用什么、怎样算做完。改定义文件后重跑投影器，这里跟着变。 */
-function AgentTable({ nodes, guide }: { nodes: FlowNode[]; guide: Guides | undefined }) {
+function AgentTable({ nodes, guide, lang }: { nodes: FlowNode[]; guide: Guides | undefined; lang: Lang }) {
+  const c = COPY[lang]
   if (!nodes.length) return null
   const layerOf = (L: string) => guide?.layers.find((x) => x.layer === L)
   return (
     <section className="block flow-agents">
       <div className="block-title">
-        <strong>每一层由谁做、用什么</strong>
-        <span className="note">定义在 platform/agents/&lt;层&gt;/agent.md；改完重跑 platform/tools/bind_hosts.py</span>
+        <strong>{c['flow.agentsTitle']}</strong>
+        <span className="note">{c['flow.agentsNote']}</span>
       </div>
       <table className="agent-table">
         <thead>
-          <tr><th>层</th><th>agent</th><th>skills</th><th>tools</th><th>怎样算做完</th></tr>
+          <tr><th>{c['flow.thLayer']}</th><th>{c['flow.thAgent']}</th><th>{c['flow.thSkills']}</th><th>{c['flow.thTools']}</th><th>{c['flow.thDone']}</th></tr>
         </thead>
         <tbody>
           {nodes.map((n) => {
             const g = layerOf(n.layer)
             const a = g?.agent
-            const done = g ? [g.human ? '人签字' : '', g.needs_test ? '需测试' : ''].filter(Boolean).join(' · ') : ''
+            const done = g ? [g.human ? c['flow.doneHuman'] : '', g.needs_test ? c['flow.doneTest'] : ''].filter(Boolean).join(' · ') : ''
             return (
               <tr key={n.layer}>
-                <td className="mono">{n.layer} {n.name}</td>
+                <td className="mono">{n.layer} {layerName(n.layer, lang)}</td>
                 <td>{a ? <><span className="agent-name">{a.name}</span><span className="muted small"> {a.host_name}</span></> : '—'}</td>
                 <td>{a?.skills.length ? a.skills.map((x) => <span key={x.name} className="tag" title={x.what}>{x.name}</span>) : '—'}</td>
                 <td>{a?.tools.length ? a.tools.map((x) => <span key={x.name} className="tag" title={x.what}>{x.name}</span>) : '—'}</td>
-                <td className="small muted">{done || '无'}</td>
+                <td className="small muted">{done || c['flow.doneNone']}</td>
               </tr>
             )
           })}
@@ -160,6 +163,8 @@ function AgentTable({ nodes, guide }: { nodes: FlowNode[]; guide: Guides | undef
 export default function Flow() {
   const work = useWork()
   const { state: data, task, iteration, pkgOf, reusedOf } = work
+  const [lang] = useLang()
+  const c = COPY[lang]
   const [agent] = useOperator()
   const { run, busy } = useAction()
   const [showNewTask, setShowNewTask] = useState(false)
@@ -196,7 +201,7 @@ export default function Flow() {
     if (which === 'iter_new') work.select({ task: task.task_id, iteration: String(resp.result?.iteration_id ?? '') })
     setForm(null)
     setMore(false)
-    setNotice({ kind: 'ok', text: FORM_TEXT[which].done })
+    setNotice({ kind: 'ok', text: formText(which, lang).done })
     return null
   }
 
@@ -210,42 +215,42 @@ export default function Flow() {
   return (
     <div className="flowp">
       <div className="page-head">
-        <h1>流程编排</h1>
+        <h1>{c['flow.title']}</h1>
         <div className="head-actions">
-          <button className="tf-btn" onClick={() => setShowNewTask(true)}>新建任务</button>
+          <button className="tf-btn" onClick={() => setShowNewTask(true)}>{c['common.newTask']}</button>
         </div>
       </div>
 
-      <WorkPicker work={work} right={<Link className="tf-link" to="/evidence">证据与回溯 →</Link>} />
+      <WorkPicker work={work} right={<Link className="tf-link" to="/evidence">{c['flow.linkEvidence']}</Link>} />
 
       {!task && (
-        <EmptyState title="还没有任务" sub="新建一个任务：一句目标、一个 benchmark、一条流程模板。">
-          <button className="tf-btn primary" onClick={() => setShowNewTask(true)}>新建任务</button>
+        <EmptyState title={c['common.noTasks.title']} sub={c['common.noTasks.sub']}>
+          <button className="tf-btn primary" onClick={() => setShowNewTask(true)}>{c['common.newTask']}</button>
         </EmptyState>
       )}
 
       {task && (
         <>
-          <p className="flow-legend">{LEGEND}</p>
+          <p className="flow-legend">{c['flow.legend']}</p>
 
           <div className="block flow-goal">
-            <div className="block-k">目标（不变量）——每一层看到的都是这同一句</div>
+            <div className="block-k">{c['flow.goalLabel']}</div>
             <div className="flow-goal-text">{task.goal.statement}</div>
             <div className="flow-meta">
-              <span>流程：{task.template_label || task.flow_template}</span>
-              <span>benchmark：{task.benchmarks.map((b) => b.name).join('、') || '—'}</span>
+              <span>{c['common.flowPrefix']}{task.template_label || task.flow_template}</span>
+              <span>{c['common.benchPrefix']}{task.benchmarks.map((b) => b.name).join(c['common.listSep']) || '—'}</span>
             </div>
           </div>
 
           {/* 每一层由谁做、用什么：编排在这里被摊开给人看 */}
-          <AgentTable nodes={nodes} guide={guide} />
+          <AgentTable nodes={nodes} guide={guide} lang={lang} />
 
           {/* 任务级的人的决定：章程没批、开某一轮没批……在这里处理 */}
           {(pending.length > 0 || task.status === 'draft') && (
             <div className="block flow-decisions">
               <div className="block-title">
-                <strong>人的决定</strong>
-                <span className="note">待批的事项处理完，这一轮才会开始</span>
+                <strong>{c['flow.humanDecisions']}</strong>
+                <span className="note">{c['flow.decisionsNote']}</span>
               </div>
               <TaskReceipts receipts={task.receipts} />
             </div>
@@ -256,13 +261,13 @@ export default function Flow() {
           {!iteration && (
             <>
               <EmptyState
-                title="这个任务用的是「仅 benchmark」模板，不走层"
-                sub="它只有目标、benchmark 与人的决定。记下 benchmark 的结果之后，由人封板。"
+                title={c['flow.bmOnlyTitle']}
+                sub={c['flow.bmOnlySub']}
               />
               {live && !form && (
                 <div className="flow-foot">
                   <span />
-                  <button className="tf-btn" onClick={() => open('task_seal')}>封板任务</button>
+                  <button className="tf-btn" onClick={() => open('task_seal')}>{c['flow.sealTask']}</button>
                 </div>
               )}
             </>
@@ -272,63 +277,65 @@ export default function Flow() {
             <>
               <div className="flow-round">
                 <span className="flow-round-label">
-                  {iteration.label}{iterationTitle(iteration) ? ` · ${iterationTitle(iteration)}` : ''}
-                  <span style={{ color: ITER_STATUS_META[iteration.status].color }}> · {ITER_STATUS_META[iteration.status].label}</span>
+                  {iterationLabel(iteration.label, lang)}{iterationTitle(iteration) ? ` · ${iterationTitle(iteration)}` : ''}
+                  <span style={{ color: ITER_STATUS_META[iteration.status].color }}> · {iterStatusLabel(iteration.status, lang)}</span>
                 </span>
                 {iteration.seq > 1 && iteration.reason && (
-                  <span className="muted small">开这一轮的理由：{iteration.reason}</span>
+                  <span className="muted small">{fill(c['flow.roundReason'], { reason: iteration.reason })}</span>
                 )}
               </div>
 
-              <Chain nodes={nodes} questions={questions} pkgOf={pkgOf} reusedOf={reusedOf} iterationId={iteration.iteration_id} />
+              <Chain nodes={nodes} questions={questions} pkgOf={pkgOf} reusedOf={reusedOf} iterationId={iteration.iteration_id} lang={lang} />
 
               <div className="flow-foot">
                 <div className="flow-progress" data-complete={iteration.complete}>
                   {iteration.complete
-                    ? `本轮完成：${nodes.length} 个框都核对通过。`
-                    : `本轮进度：${done} / ${nodes.length} 个框核对通过。`}
+                    ? fill(c['flow.roundComplete'], { n: nodes.length })
+                    : fill(c['flow.roundProgress'], { done, total: nodes.length })}
                 </div>
                 {live && !form && !roundLive && (
                   <div className="head-actions">
-                    <button className="tf-btn primary" onClick={() => open('iter_new')}>开下一轮</button>
-                    <button className="tf-btn" onClick={() => open('task_seal')}>封板任务</button>
+                    <button className="tf-btn primary" onClick={() => open('iter_new')}>{c['flow.nextRound']}</button>
+                    <button className="tf-btn" onClick={() => open('task_seal')}>{c['flow.sealTask']}</button>
                   </div>
                 )}
                 {live && !form && roundLive && (iteration.complete ? (
                   <div className="head-actions">
-                    <button className="tf-btn primary" onClick={() => open('iter_new')}>开下一轮</button>
-                    <button className="tf-btn" onClick={() => open('task_seal')}>封板任务</button>
+                    <button className="tf-btn primary" onClick={() => open('iter_new')}>{c['flow.nextRound']}</button>
+                    <button className="tf-btn" onClick={() => open('task_seal')}>{c['flow.sealTask']}</button>
                   </div>
                 ) : more ? (
                   <div className="head-actions">
-                    <button className="tf-btn" onClick={() => open('iter_seal')}>结束本轮（内容保留）</button>
-                    <button className="tf-btn danger" onClick={() => open('iter_abort')}>终止本轮（不再推进）</button>
-                    <button className="tf-link muted" onClick={() => setMore(false)}>收起</button>
+                    <button className="tf-btn" onClick={() => open('iter_seal')}>{c['flow.endRound']}</button>
+                    <button className="tf-btn danger" onClick={() => open('iter_abort')}>{c['flow.abortRound']}</button>
+                    <button className="tf-link muted" onClick={() => setMore(false)}>{c['flow.collapse']}</button>
                   </div>
                 ) : (
                   <div className="head-actions">
-                    <button className="tf-btn" onClick={() => open('task_seal')}>封板任务</button>
-                    <button className="tf-link muted" onClick={() => setMore(true)}>提前结束这一轮…</button>
+                    <button className="tf-btn" onClick={() => open('task_seal')}>{c['flow.sealTask']}</button>
+                    <button className="tf-link muted" onClick={() => setMore(true)}>{c['flow.endEarly']}</button>
                   </div>
                 ))}
               </div>
               {stuck.length > 0 && (
                 <div className="muted small flow-stuck">
-                  还没走完的框：{stuck.map((n) => `${n.layer} ${n.name}（${n.state}）`).join('、')}
+                  {fill(c['flow.stuck'], {
+                    list: stuck.map((n) => fill(c['flow.stuckItem'], { layer: n.layer, name: layerName(n.layer, lang), state: stateWordLabel(n.state, lang) })).join(c['common.listSep']),
+                  })}
                 </div>
               )}
 
               {form && (
                 <ReasonForm
-                  title={FORM_TEXT[form].title}
-                  hint={FORM_TEXT[form].hint}
-                  verb={FORM_TEXT[form].verb}
-                  signerHint={FORM_TEXT[form].signerHint}
+                  title={formText(form, lang).title}
+                  hint={formText(form, lang).hint}
+                  verb={formText(form, lang).verb}
+                  signerHint={formText(form, lang).signerHint}
                   onSubmit={(v) => submitForm(form, v.reason, v.signer)}
                   onCancel={() => setForm(null)}
                 />
               )}
-              {busy && !form && <div className="muted small">提交中…</div>}
+              {busy && !form && <div className="muted small">{c['common.submitting']}</div>}
             </>
           )}
         </>

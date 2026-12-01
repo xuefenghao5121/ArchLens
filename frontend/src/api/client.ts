@@ -19,6 +19,7 @@ import type {
   VersionContent,
   WorkflowState,
 } from '../types'
+import { getLang } from '../i18n'
 
 function errorText(parsed: unknown, fallback: string): string {
   // 服务端出错时返回 {error: "…"}；把原因带给界面，而不是只报一个 HTTP 状态码
@@ -26,6 +27,11 @@ function errorText(parsed: unknown, fallback: string): string {
     return (parsed as { error: string }).error
   }
   return fallback
+}
+
+function httpError(resp: Response, parsed: unknown, url: string): string {
+  const suffix = getLang() === 'en' ? ` (HTTP ${resp.status}: ${url})` : `（HTTP ${resp.status}: ${url}）`
+  return errorText(parsed, `HTTP ${resp.status}`) + suffix
 }
 
 async function get<T>(url: string): Promise<T> {
@@ -38,7 +44,7 @@ async function get<T>(url: string): Promise<T> {
     parsed = null
   }
   if (!resp.ok) {
-    throw new Error(`${errorText(parsed, `HTTP ${resp.status}`)}（HTTP ${resp.status}: ${url}）`)
+    throw new Error(httpError(resp, parsed, url))
   }
   return parsed as T
 }
@@ -61,7 +67,7 @@ async function post<T>(url: string, body: unknown): Promise<T> {
     if (parsed && typeof parsed === 'object' && 'ok' in parsed) {
       return parsed as T
     }
-    throw new Error(`${errorText(parsed, `HTTP ${resp.status}`)}（HTTP ${resp.status}: ${url}）`)
+    throw new Error(httpError(resp, parsed, url))
   }
   return parsed as T
 }
@@ -125,7 +131,7 @@ export const api = {
   jobs: () => get<JobsResponse>('/api/jobs'),
   job: (id: string) => get<JobInfo>(`/api/job/${encodeURIComponent(id)}`),
 
-  guide: () => get<GuideResponse>('/api/guide'),
+  guide: () => get<GuideResponse>(`/api/guide?lang=${getLang()}`),
 
   /** 层包详情：卡片 + 原始记录 */
   package: (ref: string) => get<PackageDetail>(`/api/package/${encodeURIComponent(ref)}`),

@@ -5,6 +5,8 @@ import type { ArtifactContent } from '../../types'
 import { actionError, useAction } from '../shared/useAction'
 import { artifactPurpose } from '../shared/Give'
 import { useOperator } from '../tasks/useOperator'
+import { useLang } from '../../i18n'
+import { COPY, fill } from '../../i18n/layerDetail'
 
 interface SaveResult {
   changed?: boolean
@@ -33,6 +35,8 @@ export function ArtifactViewer({ pkg, artifactId, onClose, onSaved }: {
     enabled: !!pkg && !!artifactId,
   })
   const [agent] = useOperator()
+  const [lang] = useLang()
+  const c = COPY[lang]
   const { run, busy } = useAction()
   const [editing, setEditing] = useState(false)
   const [draft, setDraft] = useState('')
@@ -44,8 +48,8 @@ export function ArtifactViewer({ pkg, artifactId, onClose, onSaved }: {
 
   const save = async () => {
     setErr('')
-    if (!agent.trim()) return setErr('请先在右上角填写操作人——编辑要署名')
-    if (!draft.trim()) return setErr('内容为空，不能保存')
+    if (!agent.trim()) return setErr(c['err.operatorEdit'])
+    if (!draft.trim()) return setErr(c['err.emptyContent'])
     const resp = await run({
       action: 'artifact_save', pkg, artifact: artifactId,
       content: draft, base_hash: data?.content_hash, agent: agent.trim(), by: agent.trim(),
@@ -54,12 +58,14 @@ export function ArtifactViewer({ pkg, artifactId, onClose, onSaved }: {
     const result = (resp.result ?? {}) as SaveResult
     if (result.changed === false) {
       setEditing(false)
-      onSaved('内容没有变化，未生成新工件。')
+      onSaved(c['av.unchanged'])
       return
     }
-    const gate = result.gate?.verdict ? `；核对：${result.gate.verdict}` : ''
-    const down = result.invalidated?.length ? `；下游作废 ${result.invalidated.length} 个包` : ''
-    onSaved(`已保存为新工件 ${result.artifact_id ?? ''}（原文件保留）${gate}${down}。内容变了，需要重新核对/签字。`)
+    const gate = result.gate?.verdict
+      ? fill(c['av.gate'], { verdict: COPY[lang][`verdict.${result.gate.verdict}`] ?? result.gate.verdict })
+      : ''
+    const down = result.invalidated?.length ? fill(c['av.down'], { n: result.invalidated.length }) : ''
+    onSaved(fill(c['av.saved'], { id: result.artifact_id ?? '', gate, down }))
     onClose()
   }
 
@@ -69,13 +75,13 @@ export function ArtifactViewer({ pkg, artifactId, onClose, onSaved }: {
       <div className="artifact-modal" onClick={(e) => e.stopPropagation()}>
         <div className="artifact-head">
           <div>
-            <strong>{a?.title || '工件'}</strong>
+            <strong>{a?.title || c['av.workTitle']}</strong>
             <span className="mono artifact-id">{artifactId}</span>
           </div>
-          <button className="tf-close" onClick={onClose}>关闭</button>
+          <button className="tf-close" onClick={onClose}>{c['action.close']}</button>
         </div>
 
-        {isLoading && <div className="muted small">载入中…</div>}
+        {isLoading && <div className="muted small">{c['av.loading']}</div>}
         {error && <div className="form-error">{String((error as Error).message)}</div>}
         {a && (
           <>
@@ -86,12 +92,14 @@ export function ArtifactViewer({ pkg, artifactId, onClose, onSaved }: {
             </div>
             {a.stale && (
               <div className="form-error">
-                文件内容和登记哈希不一致：登记的是 {a.registered_hash.slice(0, 16)}…，
-                当前文件是 {a.content_hash.slice(0, 16)}…。请先确认是谁改的，再决定是否覆盖。
+                {fill(c['av.stale'], {
+                  registered: a.registered_hash.slice(0, 16),
+                  current: a.content_hash.slice(0, 16),
+                })}
               </div>
             )}
-            {a.binary && <div className="cfg-hint">二进制文件只能看元数据，不能在文本编辑器里改。</div>}
-            {a.truncated && <div className="cfg-hint">文件超过 512KB，只显示元数据，不能在工作台编辑。</div>}
+            {a.binary && <div className="cfg-hint">{c['av.binary']}</div>}
+            {a.truncated && <div className="cfg-hint">{c['av.truncated']}</div>}
 
             {editing ? (
               <>
@@ -102,30 +110,28 @@ export function ArtifactViewer({ pkg, artifactId, onClose, onSaved }: {
                   spellCheck={false}
                 />
                 <div className="artifact-edit-hint">
-                  保存不会覆盖共享输入：会写到 <span className="mono">designs/{pkg}/edits/…</span>，
-                  生成新 ART，并把本包引用切到新版本。旧工件与旧签字保留；保存后自动重跑 gate，
-                  直接依赖本包的下游层会作废（不能用旧结论继续）。
+                  {c['av.editHintPre']}<span className="mono">designs/{pkg}/edits/…</span>{c['av.editHintPost']}
                 </div>
                 {err && <div className="form-error">{err}</div>}
                 <div className="artifact-actions">
                   <button className="tf-btn primary mini" disabled={busy} onClick={save}>
-                    {busy ? '保存中…' : '保存为新版本'}
+                    {busy ? c['av.saving'] : c['av.saveNew']}
                   </button>
                   <button className="tf-btn mini" disabled={busy} onClick={() => { setEditing(false); setDraft(a.text ?? '') }}>
-                    取消编辑
+                    {c['av.cancelEdit']}
                   </button>
-                  <button className="tf-link muted" onClick={() => refetch()}>重新读取</button>
+                  <button className="tf-link muted" onClick={() => refetch()}>{c['av.reload']}</button>
                 </div>
               </>
             ) : (
               <>
-                <pre className="artifact-text">{a.text ?? '（没有可显示的文本内容）'}</pre>
+                <pre className="artifact-text">{a.text ?? c['av.noText']}</pre>
                 <div className="artifact-actions">
                   <button className="tf-btn mini" disabled={!a.editable || a.stale} onClick={() => setEditing(true)}>
-                    编辑
+                    {c['av.edit']}
                   </button>
                   <span className="muted small">
-                    {a.editable && !a.stale ? '编辑会生成新版本，不改原文件' : '当前文件不可编辑'}
+                    {a.editable && !a.stale ? c['av.editNote'] : c['av.notEditable']}
                   </span>
                 </div>
               </>

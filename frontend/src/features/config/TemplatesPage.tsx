@@ -2,6 +2,8 @@ import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../../api/client'
 import type { TemplateInfo, TemplateNode } from '../../types'
+import { useLang } from '../../i18n'
+import { COPY, fill } from '../../i18n/configPages'
 import { actionError, useAction } from '../shared/useAction'
 import { useOperator } from '../tasks/useOperator'
 import { ActionNotice, PageErr, PageLoad } from '../shared/ui'
@@ -18,14 +20,14 @@ type TemplateDraft = {
   usedTasks: number
 }
 
-function draftOf(t: TemplateInfo, isNew = false, idSuffix = ''): TemplateDraft {
+function draftOf(t: TemplateInfo, c: Record<string, string>, isNew = false, idSuffix = ''): TemplateDraft {
   const overrides: Record<string, string> = {}
   for (const [alias, ov] of Object.entries(t.gate_overrides ?? {})) {
     overrides[alias] = (ov.required_fields ?? []).join(', ')
   }
   return {
     id: isNew ? `${t.id}${idSuffix}` : t.id,
-    label: isNew ? `${t.label}（副本）` : t.label,
+    label: isNew ? `${t.label}${c['tpl.copySuffix']}` : t.label,
     description: t.description,
     nodes: (t.nodes ?? []).map((n) => ({
       component: n.component, alias: isNew ? `${n.alias}2` : n.alias, repeat: n.repeat === 'per_case',
@@ -38,6 +40,8 @@ function draftOf(t: TemplateInfo, isNew = false, idSuffix = ''): TemplateDraft {
 
 /** 编排配置：流程模板的可视化编辑（节点顺序、别名、逐例标记、门禁覆盖）。 */
 export default function TemplatesPage() {
+  const [lang] = useLang()
+  const c = COPY[lang]
   const { data, isError, error } = useQuery({ queryKey: ['templates'], queryFn: api.templates })
   const [operator] = useOperator()
   const { run, busy } = useAction()
@@ -49,8 +53,8 @@ export default function TemplatesPage() {
 
   const components = data.components ?? []
   const componentLabel = (id: string) => {
-    const c = components.find((x) => x.id === id)
-    return c ? `${id} ${c.name}` : id
+    const comp = components.find((x) => x.id === id)
+    return comp ? `${id} ${comp.name}` : id
   }
 
   const openNew = () => {
@@ -90,11 +94,11 @@ export default function TemplatesPage() {
     setMsg(null)
     if (!draft) return
     if (!draft.id.trim() || !draft.label.trim() || !draft.description.trim()) {
-      return setMsg({ kind: 'err', text: 'id / 名称 / 说明都不能为空' })
+      return setMsg({ kind: 'err', text: c['tpl.errRequired'] })
     }
-    if (!operator.trim()) return setMsg({ kind: 'err', text: '请先在右上角填写操作人——保存模板要记名' })
+    if (!operator.trim()) return setMsg({ kind: 'err', text: c['tpl.errOperator'] })
     const aliases = draft.nodes.map((n) => n.alias.trim()).filter(Boolean)
-    if (new Set(aliases).size !== aliases.length) return setMsg({ kind: 'err', text: '节点别名不能重复' })
+    if (new Set(aliases).size !== aliases.length) return setMsg({ kind: 'err', text: c['tpl.errAlias'] })
     const nodes: TemplateNode[] = draft.nodes.map((n) => (
       n.repeat ? { component: n.component, alias: n.alias.trim(), repeat: 'per_case' } : { component: n.component, alias: n.alias.trim() }
     ))
@@ -114,29 +118,28 @@ export default function TemplatesPage() {
     setMsg({
       kind: 'ok',
       text: saved.isNew
-        ? `已新建模板 ${saved.id.trim()}。任务创建时的模板下拉列表里会立刻出现。`
-        : `已保存 ${saved.id}。已有任务的框按新模板呈现（已建层包不删）。`,
+        ? fill(c['tpl.savedNew'], { id: saved.id.trim() })
+        : fill(c['tpl.savedEdit'], { id: saved.id }),
     })
   }
 
   return (
     <div>
       <div className="page-head">
-        <h1>编排配置</h1>
+        <h1>{c['tpl.title']}</h1>
         <div className="head-actions">
-          <span className="muted small">流程模板 · 单一来源 flow_templates.json</span>
-          <button className="tf-btn primary" onClick={openNew}>新建模板</button>
+          <span className="muted small">{c['tpl.sub']}</span>
+          <button className="tf-btn primary" onClick={openNew}>{c['tpl.new']}</button>
         </div>
       </div>
       <p className="cfg-lede">
-        模板决定一轮迭代有哪些框、按什么顺序、哪个框有额外必填字段。节点顺序就是流程顺序；边由顺序推导，
-        <code>per_case</code> 节点会展开成逐例的 <code>case_1..N</code>。模板 id 创建后不可改（任务记录引用它）；
-        要试新流程就复制一份。每个框用哪一层的 agent，由该层 <code>agent.md</code> 决定。
+        {c['tpl.lede1']}<code>per_case</code>{c['tpl.lede2']}<code>case_1..N</code>{c['tpl.lede3']}
+        <code>agent.md</code>{c['tpl.lede4']}
       </p>
       {msg && <ActionNotice kind={msg.kind}>{msg.text}</ActionNotice>}
       {data.errors && data.errors.length > 0 && (
         <ActionNotice kind="err">
-          <strong>模板数据有错误</strong>
+          <strong>{c['tpl.errors']}</strong>
           <ul>{data.errors.map((e) => <li key={e}>{e}</li>)}</ul>
         </ActionNotice>
       )}
@@ -145,7 +148,7 @@ export default function TemplatesPage() {
           <div className="cfg-card" key={t.id}>
             <h3>
               {t.label}
-              {t.id === data.default && <span className="cfg-badge">默认</span>}
+              {t.id === data.default && <span className="cfg-badge">{c['tpl.default']}</span>}
             </h3>
             <div className="cfg-meta"><span className="mono">{t.id}</span><span>{t.description}</span></div>
             <div className="cfg-tags">
@@ -155,14 +158,14 @@ export default function TemplatesPage() {
                     {n.component}{n.repeat ? ' ×N' : ''}·{n.alias}
                   </span>
                 ))
-                : <span className="muted small">不走层（只有目标、benchmark 与人的决定）</span>}
+                : <span className="muted small">{c['tpl.noLayers']}</span>}
             </div>
             <div className="cfg-meta" style={{ marginTop: 8 }}>
-              <span>{t.used_by?.tasks ?? 0} 个任务在用</span>
+              <span>{fill(c['tpl.usedBy'], { n: t.used_by?.tasks ?? 0 })}</span>
             </div>
             <div className="cfg-entry-btns">
-              <button className="tf-btn mini" onClick={() => { setMsg(null); setDraft(draftOf(t)) }}>编辑</button>
-              <button className="tf-btn mini" onClick={() => { setMsg(null); setDraft(draftOf(t, true, '_copy')) }}>复制</button>
+              <button className="tf-btn mini" onClick={() => { setMsg(null); setDraft(draftOf(t, c)) }}>{c['tpl.edit']}</button>
+              <button className="tf-btn mini" onClick={() => { setMsg(null); setDraft(draftOf(t, c, true, '_copy')) }}>{c['tpl.copy']}</button>
             </div>
           </div>
         ))}
@@ -172,47 +175,46 @@ export default function TemplatesPage() {
         <div className="modal-mask" onClick={() => setDraft(null)}>
           <div className="task-form" style={{ width: 880 }} onClick={(e) => e.stopPropagation()}>
             <div className="tf-head">
-              <h2>{draft.isNew ? '新建模板' : `编辑模板 ${draft.id}`}</h2>
-              <button className="tf-close" onClick={() => setDraft(null)}>关闭</button>
+              <h2>{draft.isNew ? c['tpl.new'] : fill(c['tpl.editTitle'], { id: draft.id })}</h2>
+              <button className="tf-close" onClick={() => setDraft(null)}>{c['btn.close']}</button>
             </div>
             <p className="tf-sub">
-              id 创建后不可改；节点从上到下就是流程顺序。先用组件下拉选层，再给这个框一个别名（同一次迭代内唯一）。
-              保存前会校验组件、别名与门禁字段。
+              {c['tpl.modalLead']}
             </p>
             <div className="cfg-form">
               <div className="cfg-two">
-                <label>id
+                <label>{c['tpl.formId']}
                   <input className="mono" value={draft.id} disabled={!draft.isNew}
-                    placeholder="如 probe_flow" onChange={(e) => setDraft({ ...draft, id: e.target.value })} />
+                    placeholder={c['tpl.formIdPlaceholder']} onChange={(e) => setDraft({ ...draft, id: e.target.value })} />
                 </label>
-                <label>名称
-                  <input value={draft.label} placeholder="界面上显示的名字"
+                <label>{c['tpl.formLabel']}
+                  <input value={draft.label} placeholder={c['tpl.formLabelPlaceholder']}
                     onChange={(e) => setDraft({ ...draft, label: e.target.value })} />
                 </label>
               </div>
-              <label>说明
-                <input value={draft.description} placeholder="一句话：这个流程适合什么情况"
+              <label>{c['tpl.formDescription']}
+                <input value={draft.description} placeholder={c['tpl.formDescriptionPlaceholder']}
                   onChange={(e) => setDraft({ ...draft, description: e.target.value })} />
               </label>
               {draft.usedTasks > 0 && (
                 <div className="form-hint">
-                  已有 {draft.usedTasks} 个任务在用这个模板。改框顺序/节点只影响它们的呈现，已建的层包不会删。
+                  {fill(c['tpl.formInUse'], { n: draft.usedTasks })}
                 </div>
               )}
 
-              <div className="cfg-section-title" style={{ marginBottom: 4 }}>框（节点顺序）</div>
+              <div className="cfg-section-title" style={{ marginBottom: 4 }}>{c['tpl.formNodes']}</div>
               <div className="cfg-nodes">
                 {draft.nodes.map((n, i) => (
                   <div className="cfg-node-row" key={i}>
                     <select value={n.component} onChange={(e) => setNode(i, { component: e.target.value })}>
-                      {components.map((c) => <option key={c.id} value={c.id}>{c.id} {c.name}</option>)}
+                      {components.map((comp) => <option key={comp.id} value={comp.id}>{comp.id} {comp.name}</option>)}
                     </select>
-                    <input className="mono" value={n.alias} placeholder="别名"
+                    <input className="mono" value={n.alias} placeholder={c['tpl.formAliasPlaceholder']}
                       onChange={(e) => setNode(i, { alias: e.target.value })} />
                     <label className="cfg-inline">
                       <input type="checkbox" checked={n.repeat}
                         onChange={(e) => setNode(i, { repeat: e.target.checked })} />
-                      逐例
+                      {c['tpl.formPerCase']}
                     </label>
                     <div className="cfg-node-actions">
                       <button className="tf-btn mini" disabled={i === 0} onClick={() => move(i, -1)}>↑</button>
@@ -228,19 +230,19 @@ export default function TemplatesPage() {
                 <button className="tf-btn mini" onClick={() => setDraft({
                   ...draft,
                   nodes: [...draft.nodes, { component: 'L1', alias: `n${draft.nodes.length + 1}`, repeat: false }],
-                })}>+ 加一个框</button>
-                <span className="cfg-hint">「逐例」只用于批量标定：一个节点展开成 case_1..N；最多一个。</span>
+                })}>{c['tpl.formAddNode']}</button>
+                <span className="cfg-hint">{c['tpl.formPerCaseHint']}</span>
               </div>
 
               {draft.nodes.some((n) => n.alias.trim()) && (
                 <>
-                  <div className="cfg-section-title" style={{ marginBottom: 4 }}>门禁覆盖（可选）</div>
-                  <div className="cfg-hint">按别名给这个框加必填字段；多个字段用逗号分隔。空 = 不加。</div>
+                  <div className="cfg-section-title" style={{ marginBottom: 4 }}>{c['tpl.formGates']}</div>
+                  <div className="cfg-hint">{c['tpl.formGatesHint']}</div>
                   <div className="cfg-nodes">
                     {draft.nodes.filter((n) => n.alias.trim()).map((n) => (
                       <div className="cfg-override-row" key={n.alias}>
                         <span className="mono">{n.alias}</span>
-                        <input value={draft.overrides[n.alias] ?? ''} placeholder="如 root_cause, trigger_condition"
+                        <input value={draft.overrides[n.alias] ?? ''} placeholder={c['tpl.formGatePlaceholder']}
                           onChange={(e) => setDraft({ ...draft, overrides: { ...draft.overrides, [n.alias]: e.target.value } })} />
                       </div>
                     ))}
@@ -249,8 +251,8 @@ export default function TemplatesPage() {
               )}
 
               <div className="form-btns">
-                <button className="tf-btn primary" disabled={busy} onClick={save}>{busy ? '保存中…' : '保存模板'}</button>
-                <button className="tf-btn" onClick={() => setDraft(null)}>取消</button>
+                <button className="tf-btn primary" disabled={busy} onClick={save}>{busy ? c['btn.saving'] : c['tpl.save']}</button>
+                <button className="tf-btn" onClick={() => setDraft(null)}>{c['btn.cancel']}</button>
               </div>
             </div>
           </div>

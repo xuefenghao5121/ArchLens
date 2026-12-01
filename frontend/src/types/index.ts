@@ -722,6 +722,7 @@ export interface ActionRequest {
   name?: string
   kind?: string
   goal?: string
+  lang?: 'zh' | 'en'
   benchmarks?: string[]
   template?: string
   create?: boolean

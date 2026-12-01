@@ -2,46 +2,56 @@ import { useEffect, useState } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../../api/client'
-import type { GateReport, JobEvent, JobInfo, LayerCard, Receipt, StateWord } from '../../types'
-import { FRAME_LABEL, LAYER_NAME, TRUTH_LABEL, fmtTime, receiptAction } from '../../status'
-import { GIVE_KIND_LABEL, GiveRow, artifactPurpose, comparisonFlag, comparisonText, giveKind, originText, pkgShort, verdictWord } from '../shared/Give'
+import type { GateReport, GiveKind, JobEvent, JobInfo, LayerCard, Receipt, StateWord } from '../../types'
+import { fmtTime, frameLabel, layerName, receiptAction, stateWordLabel, truthLabel } from '../../status'
+import { GiveRow, artifactPurpose, comparisonFlag, comparisonText, giveKind, originText, pkgShort } from '../shared/Give'
 import { actionError, useAction } from '../shared/useAction'
 import { ActionNotice, PageErr, PageLoad, StateChip } from '../shared/ui'
 import { flowHref, layerHref, useWork } from '../tasks/useWork'
 import { useOperator } from '../tasks/useOperator'
+import { COPY, fill } from '../../i18n/layerDetail'
+import { t as tr, useLang, type Lang } from '../../i18n'
 import { ArtifactViewer } from './ArtifactViewer'
 import '../config/config.css'
 import './layer.css'
 
-const JOB_STATUS: Record<string, string> = {
-  queued: '排队', running: '执行中', passed: '通过', needs_decision: '待人决定',
-  gate_failed: '核对未过', error: '出错', stopped: '已停止', max_turns: '模型步数用尽',
-}
 const JOB_TERMINAL = new Set(['passed', 'needs_decision', 'gate_failed', 'error', 'stopped', 'max_turns'])
 
-function jobEventText(e: JobEvent): string {
-  const t = String(e.at ?? '').slice(11, 19)
+const jobStatusLabel = (status: string, lang: Lang): string =>
+  COPY[lang][`jobstatus.${status}`] ?? status
+
+const verdictLabel = (v: string | null | undefined, lang: Lang): string =>
+  v ? (COPY[lang][`verdict.${v}`] ?? v) : '—'
+
+const giveKindLabel = (k: GiveKind, lang: Lang): string => COPY[lang][`givekind.${k}`] ?? k
+
+const listSep = (lang: Lang): string => COPY[lang]['list.sep']
+
+function jobEventText(e: JobEvent, lang: Lang): string {
+  const c = COPY[lang]
+  const at = String(e.at ?? '').slice(11, 19)
   const v = (k: string) => String(e[k] ?? '')
+  const f = (key: string, vars: Record<string, string | number> = {}) => fill(c[key], vars)
   switch (e.event) {
-    case 'created': return `${t}  作业建立（${v('package_id')}，自动推进=${e.auto ? '是' : '否'}）`
-    case 'dispatch': return `${t}  派发 ${v('package_id')}（${v('layer')}）`
-    case 'plan': return `${t}  计划：${v('graph')}｜${JSON.stringify(e.checklist ?? [])}`
-    case 'turn': return `${t}  第 ${v('turn')} 步模型调用`
-    case 'budget_final': return `${t}  预算最后一步：强制收工总结`
-    case 'assistant': return `${t}  思考：${v('text').slice(0, 300)}`
-    case 'thought': return `${t}  思考（ReAct）：${v('text').slice(0, 300)}`
-    case 'thought_error': return `${t}  思考失败：${v('error').slice(0, 200)}`
-    case 'tool_call': return `${t}  行动：${v('name')} ${v('args').slice(0, 240)}`
-    case 'tool_result': return `${t}  观察：${v('name')} → ${v('result').slice(0, 300)}`
-    case 'finish': return `${t}  收工：${v('summary').slice(0, 300)}`
-    case 'final_text': return `${t}  模型结束：${v('text').slice(0, 300)}`
-    case 'gate': return `${t}  平台核对：${v('verdict')}`
-    case 'chain_next': return `${t}  自动派下一层 ${v('from_package')} → ${v('to_package')}`
-    case 'chain_end': return `${t}  链结束：${v('reason')}`
-    case 'stopped': return `${t}  已按请求停止`
-    case 'error': return `${t}  出错：${v('error')}`
-    case 'done': return `${t}  作业结束：${v('status')}`
-    default: return `${t}  ${e.event}`
+    case 'created': return `${at}  ${f('jobEvent.created', { pkg: v('package_id'), auto: e.auto ? c['bool.yes'] : c['bool.no'] })}`
+    case 'dispatch': return `${at}  ${f('jobEvent.dispatch', { pkg: v('package_id'), layer: v('layer') })}`
+    case 'plan': return `${at}  ${f('jobEvent.plan', { graph: v('graph'), checklist: JSON.stringify(e.checklist ?? []) })}`
+    case 'turn': return `${at}  ${f('jobEvent.turn', { n: v('turn') })}`
+    case 'budget_final': return `${at}  ${c['jobEvent.budgetFinal']}`
+    case 'assistant': return `${at}  ${f('jobEvent.assistant', { text: v('text').slice(0, 300) })}`
+    case 'thought': return `${at}  ${f('jobEvent.thought', { text: v('text').slice(0, 300) })}`
+    case 'thought_error': return `${at}  ${f('jobEvent.thoughtError', { error: v('error').slice(0, 200) })}`
+    case 'tool_call': return `${at}  ${f('jobEvent.toolCall', { name: v('name'), args: v('args').slice(0, 240) })}`
+    case 'tool_result': return `${at}  ${f('jobEvent.toolResult', { name: v('name'), result: v('result').slice(0, 300) })}`
+    case 'finish': return `${at}  ${f('jobEvent.finish', { summary: v('summary').slice(0, 300) })}`
+    case 'final_text': return `${at}  ${f('jobEvent.finalText', { text: v('text').slice(0, 300) })}`
+    case 'gate': return `${at}  ${f('jobEvent.gate', { verdict: v('verdict') })}`
+    case 'chain_next': return `${at}  ${f('jobEvent.chainNext', { from: v('from_package'), to: v('to_package') })}`
+    case 'chain_end': return `${at}  ${f('jobEvent.chainEnd', { reason: v('reason') })}`
+    case 'stopped': return `${at}  ${c['jobEvent.stopped']}`
+    case 'error': return `${at}  ${f('jobEvent.error', { error: v('error') })}`
+    case 'done': return `${at}  ${f('jobEvent.done', { status: jobStatusLabel(v('status'), lang) })}`
+    default: return `${at}  ${e.event}`
   }
 }
 
@@ -49,24 +59,19 @@ type Panel = 'propose' | 'revise' | 'brief' | null
 interface Notice { kind: 'ok' | 'err' | 'info'; title: string; report?: GateReport }
 
 /** 核对的详细结论 → 一句人话。状态词与原因在页头，由卡片刷新后给出。 */
-function verdictText(v: string): { kind: 'ok' | 'err' | 'info'; title: string } {
-  if (v === 'pass') return { kind: 'ok', title: '核对通过：结构、登记证据、上游状态与签字都过了核对。结论内容本身不在核对范围内。' }
-  if (v === 'needs_decision') return { kind: 'info', title: '只差人的决定：这一层要有人签字（或内容改过之后重签），才能交给下游。' }
-  if (v === 'unresolved') return { kind: 'info', title: '还缺验证：还没有登记在册并且通过的测试。' }
-  return { kind: 'err', title: '核对没通过。原因见下，改完再核对。' }
+function verdictText(v: string, lang: Lang): { kind: 'ok' | 'err' | 'info'; title: string } {
+  const c = COPY[lang]
+  if (v === 'pass') return { kind: 'ok', title: c['verdictText.pass'] }
+  if (v === 'needs_decision') return { kind: 'info', title: c['verdictText.needs'] }
+  if (v === 'unresolved') return { kind: 'info', title: c['verdictText.unresolved'] }
+  return { kind: 'err', title: c['verdictText.fail'] }
 }
 
 const strList = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [])
 
 // ---- 作业日志的人读投影：一屏看“每步想了什么、做了什么、观察到什么” ----
 
-const TOOL_LABEL: Record<string, string> = {
-  wf_brief: '读本层简报', l1_previous: '读上一版 L1', benchmark_list: '看 benchmark 清单',
-  case_list: '列案例', case_inspect: '看案例', case_read: '读案例文件',
-  environment_read: '读领域环境', wf_register_artifact: '登记工件',
-  wf_payload_patch: '写 payload', wf_interface_patch: '写接口卡',
-  wf_gate: '跑核对自检', finish: '收工',
-}
+const toolLabel = (name: string, lang: Lang): string => COPY[lang][`tool.${name}`] ?? name
 
 const baseName = (p?: string) => (p ? p.split('/').pop() ?? p : '')
 
@@ -79,49 +84,57 @@ function parseObj(raw: unknown): Record<string, unknown> | null {
   } catch { return null }
 }
 
-function toolActionText(name: string, rawArgs: unknown): string {
+function toolActionText(name: string, rawArgs: unknown, lang: Lang): string {
+  const c = COPY[lang]
   const a = parseObj(rawArgs) ?? {}
   switch (name) {
-    case 'case_inspect': return `看案例 ${String(a.case ?? '')}`
-    case 'case_read': return `读案例文件 ${String(a.path ?? '')}`
-    case 'wf_register_artifact': return `登记工件 ${String(a.path ?? '')}`
+    case 'case_inspect': return fill(c['toolAct.caseInspect'], { case: String(a.case ?? '') })
+    case 'case_read': return fill(c['toolAct.caseRead'], { path: String(a.path ?? '') })
+    case 'wf_register_artifact': return fill(c['toolAct.register'], { path: String(a.path ?? '') })
     case 'wf_payload_patch': {
       const patch = parseObj(a.patch) ?? {}
-      return `写 payload（${Object.keys(patch).join(' / ') || '空补丁'}）`
+      return fill(c['toolAct.payload'], { keys: Object.keys(patch).join(' / ') || c['toolAct.payloadEmpty'] })
     }
     case 'wf_interface_patch': {
       const iface = parseObj(a.interface ?? a.patch) ?? {}
       const ids = Array.isArray(iface.gives)
-        ? iface.gives.map((g) => (parseObj(g)?.id as string) ?? '').filter(Boolean).join('、')
+        ? iface.gives.map((g) => (parseObj(g)?.id as string) ?? '').filter(Boolean).join(listSep(lang))
         : ''
-      return `写接口卡${ids ? `（${ids}）` : ''}`
+      return ids ? fill(c['toolAct.interfaceIds'], { ids }) : c['toolAct.interface']
     }
-    default: return TOOL_LABEL[name] ?? name
+    default: return toolLabel(name, lang)
   }
 }
 
-function toolObservationText(name: string, raw: unknown): string {
+function toolObservationText(name: string, raw: unknown, lang: Lang): string {
+  const c = COPY[lang]
   const r = parseObj(raw) ?? {}
   if (r.error) {
-    const details = Array.isArray(r.details) ? `：${r.details.join('；')}` : ''
-    return `失败：${String(r.error)}${details}`
+    const details = Array.isArray(r.details) ? fill(c['toolObs.details'], { details: r.details.join(c['list.semi']) }) : ''
+    return fill(c['toolObs.failed'], { error: String(r.error) }) + details
   }
   if (r.verdict) {
-    const blocks = Array.isArray(r.blocks) && r.blocks.length ? `；阻塞：${r.blocks.join('；')}` : ''
-    return `核对结果：${verdictWord(String(r.verdict))}${blocks}`
+    const blocks = Array.isArray(r.blocks) && r.blocks.length
+      ? fill(c['toolObs.blocks'], { blocks: r.blocks.join(c['list.semi']) })
+      : ''
+    return fill(c['toolObs.gate'], { verdict: verdictLabel(String(r.verdict), lang) }) + blocks
   }
-  if (r.artifact_id) return `登记为 ${String(r.artifact_id)}（${baseName(String(r.relpath ?? ''))}）`
+  if (r.artifact_id) return fill(c['toolObs.registered'], { id: String(r.artifact_id), file: baseName(String(r.relpath ?? '')) })
   if (name === 'wf_payload_patch' && r.ok) {
     const keys = Array.isArray(r.payload_keys) ? r.payload_keys.join(' / ') : ''
-    return `已写入${keys ? `：${keys}` : ''}`
+    return keys ? fill(c['toolObs.writtenKeys'], { keys }) : c['toolObs.written']
   }
-  if (name === 'wf_interface_patch' && r.ok) return '接口卡已写入'
-  if (name === 'wf_brief' && r.brief) return '拿到开工简报'
-  if (Array.isArray(r.cases)) return `共 ${r.cases.length} 个案例`
-  if (Array.isArray(r.files)) return `案例文件：${r.files.slice(0, 5).join('、')}${r.files.length > 5 ? '…' : ''}`
-  if (Array.isArray(r.benchmarks)) return `共 ${r.benchmarks.length} 个 benchmark`
-  if (typeof r.text === 'string') return `读到 ${r.text.length} 字`
-  if (r.ok) return '完成'
+  if (name === 'wf_interface_patch' && r.ok) return c['toolObs.ifaceWritten']
+  if (name === 'wf_brief' && r.brief) return c['toolObs.brief']
+  if (Array.isArray(r.cases)) return fill(c['toolObs.cases'], { n: r.cases.length })
+  if (Array.isArray(r.files)) {
+    return fill(c['toolObs.files'], {
+      files: r.files.slice(0, 5).join(listSep(lang)) + (r.files.length > 5 ? '…' : ''),
+    })
+  }
+  if (Array.isArray(r.benchmarks)) return fill(c['toolObs.benchmarks'], { n: r.benchmarks.length })
+  if (typeof r.text === 'string') return fill(c['toolObs.readChars'], { n: r.text.length })
+  if (r.ok) return c['toolObs.done']
   return String(raw ?? '').slice(0, 120)
 }
 
@@ -129,7 +142,8 @@ interface JobAction { name: string; action: string; observation: string }
 interface JobStep { turn: number; thoughts: string[]; actions: JobAction[]; notes: string[] }
 interface JobTimelineData { plan: string; notes: string[]; steps: JobStep[] }
 
-function buildJobTimeline(log: JobEvent[]): JobTimelineData {
+function buildJobTimeline(log: JobEvent[], lang: Lang): JobTimelineData {
+  const c = COPY[lang]
   const steps: JobStep[] = []
   const notes: string[] = []
   let plan = ''
@@ -145,7 +159,11 @@ function buildJobTimeline(log: JobEvent[]): JobTimelineData {
     const v = (k: string) => String(e[k] ?? '')
     switch (e.event) {
       case 'plan': plan = v('graph'); break
-      case 'experience_loaded': notes.push(`已读取上一轮作业经验：${Array.isArray(e.jobs) ? e.jobs.join('、') : ''}`); break
+      case 'experience_loaded':
+        notes.push(fill(c['tl.experience'], {
+          jobs: Array.isArray(e.jobs) ? e.jobs.join(listSep(lang)) : '',
+        }))
+        break
       case 'turn':
         flush()
         cur = { turn: Number(e.turn ?? 0), thoughts: [], actions: [], notes: [] }
@@ -153,21 +171,21 @@ function buildJobTimeline(log: JobEvent[]): JobTimelineData {
       case 'thought': thought(v('text')); break
       case 'assistant': thought(v('text')); break
       case 'tool_call':
-        cur.actions.push({ name: v('name'), action: toolActionText(v('name'), e.args), observation: '' })
+        cur.actions.push({ name: v('name'), action: toolActionText(v('name'), e.args, lang), observation: '' })
         break
       case 'tool_result': {
         const a = [...cur.actions].reverse().find((x) => x.name === v('name') && !x.observation)
-        if (a) a.observation = toolObservationText(v('name'), e.result)
+        if (a) a.observation = toolObservationText(v('name'), e.result, lang)
         break
       }
-      case 'finish': cur.notes.push('收工'); break
-      case 'gate': cur.notes.push(`平台核对：${verdictWord(v('verdict'))}`); break
-      case 'error': cur.notes.push(`出错：${v('error')}`); break
-      case 'budget_final': cur.notes.push('预算最后一步：强制收工'); break
-      case 'chain_next': notes.push(`自动派下一层：${v('from_package')} → ${v('to_package')}`); break
-      case 'chain_end': notes.push(`链结束：${v('reason')}`); break
-      case 'stopped': notes.push('已按请求停止'); break
-      case 'done': notes.push(`作业结束：${JOB_STATUS[v('status')] ?? v('status')}`); break
+      case 'finish': cur.notes.push(c['tl.finish']); break
+      case 'gate': cur.notes.push(fill(c['tl.gate'], { verdict: verdictLabel(v('verdict'), lang) })); break
+      case 'error': cur.notes.push(fill(c['tl.error'], { error: v('error') })); break
+      case 'budget_final': cur.notes.push(c['tl.budget']); break
+      case 'chain_next': notes.push(fill(c['tl.chainNext'], { from: v('from_package'), to: v('to_package') })); break
+      case 'chain_end': notes.push(fill(c['tl.chainEnd'], { reason: v('reason') })); break
+      case 'stopped': notes.push(c['tl.stopped']); break
+      case 'done': notes.push(fill(c['tl.done'], { status: jobStatusLabel(v('status'), lang) })); break
       default: break
     }
   }
@@ -176,7 +194,9 @@ function buildJobTimeline(log: JobEvent[]): JobTimelineData {
 }
 
 function JobTimeline({ job, onJump }: { job: JobInfo; onJump: () => void }) {
-  const t = buildJobTimeline(job.log ?? [])
+  const [lang] = useLang()
+  const c = COPY[lang]
+  const t = buildJobTimeline(job.log ?? [], lang)
   const shown = t.steps.slice(-8)
   const [fullSummary, setFullSummary] = useState(false)
   const summary = job.summary ?? ''
@@ -184,52 +204,52 @@ function JobTimeline({ job, onJump }: { job: JobInfo; onJump: () => void }) {
   return (
     <div className="job-result">
       <div className="job-result-head">
-        <span>本层结果</span>
-        <b>{JOB_STATUS[job.status] ?? job.status}</b>
+        <span>{c['job.title']}</span>
+        <b>{jobStatusLabel(job.status, lang)}</b>
         <span className="muted small">
-          {job.turns} 步模型调用 · {t.steps.length} 个执行步
-          {job.gate_verdict ? ` · 核对 ${verdictWord(job.gate_verdict)}` : ''}
+          {fill(c['job.turns'], { n: job.turns })} · {fill(c['job.steps'], { n: t.steps.length })}
+          {job.gate_verdict ? fill(c['job.gate'], { verdict: verdictLabel(job.gate_verdict, lang) }) : ''}
         </span>
-        <button className="tf-link" onClick={onJump}>查看下方交付</button>
+        <button className="tf-link" onClick={onJump}>{c['job.jump']}</button>
       </div>
       {summary && (
         <div className="job-summary">
           {summaryShown}
           {summary.length > 360 && (
             <button className="tf-link job-summary-more" onClick={() => setFullSummary((x) => !x)}>
-              {fullSummary ? '收起' : '展开全文'}
+              {fullSummary ? c['job.collapse'] : c['job.expand']}
             </button>
           )}
         </div>
       )}
-      {t.plan && <div className="cfg-hint">图：{t.plan}</div>}
+      {t.plan && <div className="cfg-hint">{fill(c['job.graph'], { plan: t.plan })}</div>}
       <div className="job-timeline">
-        {shown.length === 0 && <div className="muted small">（还没有可读的执行步骤）</div>}
+        {shown.length === 0 && <div className="muted small">{c['job.noSteps']}</div>}
         {shown.length < t.steps.length && (
-          <div className="muted small">只显示最近 8 步，共 {t.steps.length} 步；更早的步骤在原始日志里。</div>
+          <div className="muted small">{fill(c['job.truncated'], { n: t.steps.length })}</div>
         )}
         {shown.map((s, i) => (
           <div className="job-step" key={`${s.turn}-${i}`}>
-            <div className="job-step-head">第 {s.turn || '?'} 步</div>
+            <div className="job-step-head">{s.turn ? fill(c['job.step'], { n: s.turn }) : c['job.stepUnknown']}</div>
             {s.thoughts.map((x, j) => (
-              <div className="job-thought" key={j}>思考：{x}</div>
+              <div className="job-thought" key={j}>{fill(c['job.thought'], { text: x })}</div>
             ))}
             {s.actions.map((a, j) => (
               <div className="job-action" key={j}>
-                <span className="job-act">行动：{a.action}</span>
-                {a.observation && <span className="job-obs">观察：{a.observation}</span>}
+                <span className="job-act">{fill(c['job.action'], { text: a.action })}</span>
+                {a.observation && <span className="job-obs">{fill(c['job.observation'], { text: a.observation })}</span>}
               </div>
             ))}
             {s.notes.map((x, j) => <div className="job-note" key={j}>{x}</div>)}
           </div>
         ))}
       </div>
-      {t.notes.length > 0 && <div className="job-notes">{t.notes.join('；')}</div>}
+      {t.notes.length > 0 && <div className="job-notes">{t.notes.join(c['job.noteSep'])}</div>}
       <details className="job-raw">
-        <summary>原始日志（技术细节）</summary>
+        <summary>{c['job.raw']}</summary>
         <pre className="cfg-pre">
           {(job.log ?? []).filter((e) => e.event !== 'graph_node').slice(-40)
-            .map(jobEventText).join('\n') || '（还没有日志）'}
+            .map((e) => jobEventText(e, lang)).join('\n') || c['job.noLog']}
         </pre>
       </details>
     </div>
@@ -239,6 +259,8 @@ function JobTimeline({ job, onJump }: { job: JobInfo; onJump: () => void }) {
 
 /** 人的决定窗口：待人决定的事项在这里批准或驳回；也可以直接记一个署名的决定 */
 function DecisionWindow({ pkg, card, onNotice }: { pkg: string; card: LayerCard; onNotice: (n: Notice) => void }) {
+  const [lang] = useLang()
+  const c = COPY[lang]
   const [agent] = useOperator()
   const { run, busy } = useAction()
   const [deciding, setDeciding] = useState(false)
@@ -259,97 +281,97 @@ function DecisionWindow({ pkg, card, onNotice }: { pkg: string; card: LayerCard;
 
   const approve = async (r: Receipt) => {
     setError('')
-    if (!agent.trim()) return setError('请先在右上角填写操作人——批准要署名')
-    if (!approveNote.trim()) return setError('批准要写一句你核对了什么——只记「谁点的」，事后看不出依据什么批的')
+    if (!agent.trim()) return setError(c['err.operatorApprove'])
+    if (!approveNote.trim()) return setError(c['err.approveNote'])
     const resp = await run({ action: 'approve', dec: r.decision_id, as: agent.trim(), agent: agent.trim(), note: approveNote.trim() })
     if (!resp.ok) return setError(actionError(resp))
     setApproving(null)
     setApproveNote('')
-    onNotice({ kind: 'ok', title: `已由 ${agent.trim()} 批准：「${r.summary}」。批注：${approveNote.trim()}` })
+    onNotice({ kind: 'ok', title: fill(c['dec.approved'], { who: agent.trim(), summary: r.summary, note: approveNote.trim() }) })
   }
   const reject = async (r: Receipt) => {
     setError('')
-    if (!reason.trim()) return setError('驳回要写明理由')
-    if (!agent.trim()) return setError('请先在右上角填写操作人——驳回要署名')
+    if (!reason.trim()) return setError(c['err.rejectReason'])
+    if (!agent.trim()) return setError(c['err.operatorReject'])
     const resp = await run({ action: 'reject', dec: r.decision_id, reason: reason.trim(), as: agent.trim(), agent: agent.trim() })
     if (!resp.ok) return setError(actionError(resp))
     setRejecting(null)
     setReason('')
-    onNotice({ kind: 'ok', title: `已由 ${agent.trim()} 驳回：「${r.summary}」。` })
+    onNotice({ kind: 'ok', title: fill(c['dec.rejected'], { who: agent.trim(), summary: r.summary }) })
   }
   const decide = async () => {
     setError('')
     const who = signer.trim() || agent.trim()
-    if (!summary.trim()) return setError('请用一句话写明决定了什么')
-    if (!who) return setError('请先填写署名（或右上角的操作人）——决定要留名')
-    if (who === 'pending-user') return setError('署名要写真实姓名，不能是 pending-user')
+    if (!summary.trim()) return setError(c['err.summary'])
+    if (!who) return setError(c['err.signer'])
+    if (who === 'pending-user') return setError(c['err.pendingUser'])
     const resp = await run({ action: 'decide', pkg, summary: summary.trim(), rationale: rationale.trim(), as: who, agent: agent.trim() || who })
     if (!resp.ok) return setError(actionError(resp))
     setDeciding(false)
     setSummary('')
     setRationale('')
-    onNotice({ kind: 'ok', title: `已记下 ${who} 的决定：「${summary.trim()}」。` })
+    onNotice({ kind: 'ok', title: fill(c['dec.decided'], { who, summary: summary.trim() }) })
   }
   const recheck = async () => {
     setError('')
-    if (!agent.trim()) return setError('请先在右上角填写操作人——核对要署名')
+    if (!agent.trim()) return setError(c['err.operatorCheck'])
     const resp = await run({ action: 'validate', pkg, agent: agent.trim() })
     if (!resp.ok) return setError(actionError(resp))
     const result = (resp.result ?? {}) as { signoff_decision_id?: string }
     onNotice({
       kind: 'info',
       title: result.signoff_decision_id
-        ? `已按当前内容重新核对；新的待签事项是 ${result.signoff_decision_id}，请刷新后批准。`
-        : '已按当前内容重新核对。',
+        ? fill(c['dec.rechecked'], { id: result.signoff_decision_id })
+        : c['dec.recheckedPlain'],
     })
   }
 
   return (
     <section className="block ld-dec" id="decisions">
       <div className="block-title">
-        <strong>人的决定</strong>
-        <span className="note">信息交给下游之前，在这里签字</span>
+        <strong>{c['top.decisions']}</strong>
+        <span className="note">{c['dec.headerNote']}</span>
       </div>
       {card.receipts.length === 0 && (
         <div className="muted small">
-          没有记录。{card.guide.human ? '这一层需要人签字之后才能交给下游。' : '这一层不要求人签字。'}
+          {c['dec.empty']}{card.guide.human ? c['dec.emptyHuman'] : c['dec.emptyNoHuman']}
         </div>
       )}
       <div className="receipts">
         {pending.map((r) => (
           <div key={r.decision_id} className={'receipt pending' + (r.stale ? ' stale' : '')}>
-            待人决定：{r.summary || '（没有写一句话结论）'}
-            {r.stale && <span className="receipt-flags">内容已改，这条待签只对应旧内容，不能直接批准</span>}
+            {fill(c['dec.pending'], { summary: r.summary || tr('common.none', lang) })}
+            {r.stale && <span className="receipt-flags">{c['dec.stale']}</span>}
             <span className="receipt-btns">
               {r.stale
-                ? <button className="tf-btn mini primary" disabled={busy} onClick={recheck}>重新核对生成新待签</button>
+                ? <button className="tf-btn mini primary" disabled={busy} onClick={recheck}>{c['dec.recheckNew']}</button>
                 : <button className="tf-btn mini" disabled={busy}
-                  onClick={() => { setApproving(r.decision_id); setApproveNote(''); setError('') }}>批准</button>}
+                  onClick={() => { setApproving(r.decision_id); setApproveNote(''); setError('') }}>{c['action.approve']}</button>}
               <button className="tf-btn mini danger" disabled={busy}
-                onClick={() => { setRejecting(r.decision_id); setReason(''); setError('') }}>驳回</button>
+                onClick={() => { setRejecting(r.decision_id); setReason(''); setError('') }}>{c['action.reject']}</button>
             </span>
             {approving === r.decision_id && (
               <div className="inline-form">
-                <label>核对了什么（一句话，必填）
+                <label>{c['dec.approveNoteLabel']}
                   <input value={approveNote}
-                    placeholder="如：看过接口卡 S1–S3，三条实测都指向登记在册且通过的测试"
+                    placeholder={c['dec.approveNotePlaceholder']}
                     onChange={(e) => setApproveNote(e.target.value)} />
                 </label>
-                <div className="form-hint">回执会原样记下这句话。只记「谁点的」，事后看不出依据什么批的。</div>
+                <div className="form-hint">{c['dec.approveHint']}</div>
                 <div className="form-btns">
-                  <button className="tf-btn mini primary" disabled={busy} onClick={() => approve(r)}>确认批准</button>
-                  <button className="tf-btn mini" onClick={() => setApproving(null)}>取消</button>
+                  <button className="tf-btn mini primary" disabled={busy} onClick={() => approve(r)}>{c['dec.confirmApprove']}</button>
+                  <button className="tf-btn mini" onClick={() => setApproving(null)}>{c['action.cancel']}</button>
                 </div>
               </div>
             )}
             {rejecting === r.decision_id && (
               <div className="inline-form">
-                <label>驳回理由
+                <label>{c['dec.rejectReasonLabel']}
                   <input value={reason} onChange={(e) => setReason(e.target.value)} />
                 </label>
                 <div className="form-btns">
-                  <button className="tf-btn mini danger" disabled={busy} onClick={() => reject(r)}>确认驳回</button>
-                  <button className="tf-btn mini" onClick={() => setRejecting(null)}>取消</button>
+                  <button className="tf-btn mini danger" disabled={busy} onClick={() => reject(r)}>{c['dec.confirmReject']}</button>
+                  <button className="tf-btn mini" onClick={() => setRejecting(null)}>{c['action.cancel']}</button>
                 </div>
               </div>
             )}
@@ -359,17 +381,19 @@ function DecisionWindow({ pkg, card, onNotice }: { pkg: string; card: LayerCard;
           <div key={r.decision_id} className={'receipt signed' + (r.stale ? ' stale' : '')}>
             <span className="receipt-at">{fmtTime(r.at)}</span>
             <span className="receipt-by">{r.by}</span>
-            {receiptAction(r)}
+            {receiptAction(r, lang)}
             {r.outcome && (r.note
-              ? <span className="receipt-note">{r.outcome === '驳回' ? '理由' : '批注'}：{r.note}</span>
-              : <span className="receipt-flags">{r.outcome === '驳回' ? '没有写明理由' : '没有写明核对了什么'}</span>)}
+              ? <span className="receipt-note">
+                  {fill(c['dec.noteLine'], { label: r.outcome === '驳回' ? c['dec.reasonWord'] : c['dec.noteWord'], note: r.note })}
+                </span>
+              : <span className="receipt-flags">{r.outcome === '驳回' ? c['dec.noReason'] : c['dec.noNote']}</span>)}
             {r.stale && (
               <>
                 {/* 已经有更新的有效签字时，过期的回执只留痕，不再催重签 */}
-                <span className="receipt-flags">{hasValidSign ? '内容在其后改过' : '内容在其后改过，需要重签'}</span>
+                <span className="receipt-flags">{hasValidSign ? c['dec.changed'] : c['dec.changedResign']}</span>
                 {!hasValidSign && (
                   <span className="receipt-btns">
-                    <button className="tf-btn mini" disabled={busy} onClick={recheck}>重新核对</button>
+                    <button className="tf-btn mini" disabled={busy} onClick={recheck}>{c['dec.recheck']}</button>
                   </span>
                 )}
               </>
@@ -381,32 +405,32 @@ function DecisionWindow({ pkg, card, onNotice }: { pkg: string; card: LayerCard;
       {error && <div className="form-error" style={{ marginTop: 6 }}>{error}</div>}
       {signed.length > 4 && (
         <button className="tf-link muted" style={{ marginTop: 6 }} onClick={() => setMore((v) => !v)}>
-          {more ? '收起更早的记录' : `再看更早的 ${signed.length - 4} 条`}
+          {more ? c['dec.hideOlder'] : fill(c['dec.showOlder'], { n: signed.length - 4 })}
         </button>
       )}
 
       {!deciding && (
         <div style={{ marginTop: 10 }}>
           <button className="tf-btn mini" onClick={() => { setSummary(''); setRationale(''); setError(''); setDeciding(true) }}>
-            记一个署名的决定
+            {c['dec.recordSigned']}
           </button>
         </div>
       )}
       {deciding && (
         <div className="inline-form">
-          <label>决定了什么（一句话）
-            <input value={summary} maxLength={80} placeholder="如：基线按虚拟原型口径拍定" onChange={(e) => setSummary(e.target.value)} />
+          <label>{c['dec.summaryLabel']}
+            <input value={summary} maxLength={80} placeholder={c['dec.summaryPlaceholder']} onChange={(e) => setSummary(e.target.value)} />
           </label>
-          <label>详细依据（可省略）
+          <label>{c['dec.rationaleLabel']}
             <textarea rows={2} value={rationale} onChange={(e) => setRationale(e.target.value)} />
           </label>
-          <label>署名
-            <input value={signer} placeholder={agent.trim() || '写你的名字'} onChange={(e) => setSigner(e.target.value)} />
+          <label>{c['dec.signLabel']}
+            <input value={signer} placeholder={agent.trim() || c['dec.signPlaceholder']} onChange={(e) => setSigner(e.target.value)} />
           </label>
-          <div className="form-hint">回执会记下此刻接口卡的内容指纹。之后内容再改，这条回执就显示为过期，需要重签。</div>
+          <div className="form-hint">{c['dec.signHint']}</div>
           <div className="form-btns">
-            <button className="tf-btn primary mini" disabled={busy} onClick={decide}>记下决定</button>
-            <button className="tf-btn mini" onClick={() => setDeciding(false)}>取消</button>
+            <button className="tf-btn primary mini" disabled={busy} onClick={decide}>{c['dec.recordBtn']}</button>
+            <button className="tf-btn mini" onClick={() => setDeciding(false)}>{c['action.cancel']}</button>
           </div>
         </div>
       )}
@@ -418,6 +442,8 @@ function Detail({ pkg }: { pkg: string }) {
   const { data, isLoading, error } = useQuery({ queryKey: ['package', pkg], queryFn: () => api.package(pkg) })
   const { data: guide } = useQuery({ queryKey: ['guide'], queryFn: api.guide })
   const { state } = useWork()
+  const [lang] = useLang()
+  const ui = COPY[lang]
   const [agent] = useOperator()
   const { run, busy } = useAction()
   const nav = useNavigate()
@@ -461,14 +487,23 @@ function Detail({ pkg }: { pkg: string }) {
   }, [jobsData, pkg, jobId])
 
   if (isLoading) return <PageLoad />
-  if (error || !data) return <PageErr error={error ?? new Error('没有取到这一层的数据')} />
+  if (error || !data) return <PageErr error={error ?? new Error(ui['err.layerData'])} />
 
   const c = data.card
   const g = c.guide
   const iface = c.interface
   const invalidated = c.state.lifecycle === 'invalidated' || c.state.lifecycle === 'superseded' || c.state.word === '已作废'
-  const truth = guide?.truth ?? TRUTH_LABEL
-  const frames = guide?.frames ?? FRAME_LABEL
+  const truth = guide?.truth ?? {
+    observed: truthLabel('observed', lang),
+    deduced: truthLabel('deduced', lang),
+    assumed: truthLabel('assumed', lang),
+  }
+  const frames: Record<string, string> = {
+    F0: frameLabel('F0', lang),
+    F1: frameLabel('F1', lang),
+    F2: frameLabel('F2', lang),
+    F3: frameLabel('F3', lang),
+  }
   const ev = new Map(c.evidence.map((e) => [e.id, e]))
   const taskTitle = state?.tasks.find((t) => t.task_id === c.task_id)?.title ?? ''
   const taskPkgs = new Map<string, { layer: string; state: StateWord }>()
@@ -478,7 +513,7 @@ function Detail({ pkg }: { pkg: string }) {
   const signoffDraft = () => {
     const q = String(c.interface.question || c.title || '').trim()
     const g = String(c.interface.gives?.[0]?.text || '').trim()
-    return `确认${c.layer} ${c.layer_name}：${g || q}`.slice(0, 80)
+    return fill(ui['dec.signDraft'], { layer: `${c.layer} ${layerName(c.layer, lang)}`, text: g || q }).slice(0, 80)
   }
   const open = (p: Panel) => {
     setNotice(null); setFormError(''); setPreview(null)
@@ -488,7 +523,7 @@ function Detail({ pkg }: { pkg: string }) {
   }
   const needAgent = () => {
     if (agent.trim()) return true
-    setFormError('请先在右上角填写操作人——写操作需要记名')
+    setFormError(ui['err.operatorWrite'])
     return false
   }
 
@@ -497,31 +532,31 @@ function Detail({ pkg }: { pkg: string }) {
     setNotice(null)
     if (!needAgent()) return
     if (!runtime?.config.configured) {
-      return setRuntimeMsg({ kind: 'err', text: '运行时还没配置模型：去 Agent 管理 → 运行时填 base_url / model / api_key' })
+      return setRuntimeMsg({ kind: 'err', text: ui['rt.msgNotConfigured'] })
     }
     const who = c.guide.agent?.name ?? c.layer
-    if (!window.confirm(`平台会以「${who}」的身份在仓库里执行工具（bash、读写文件、wf）。\n\n只做本层；跑完平台会自动核对。确认开工？`)) return
+    if (!window.confirm(fill(ui['rt.confirmDispatch'], { who }))) return
     const resp = await run({ action: 'dispatch', pkg, auto: autoDispatch, agent: agent.trim() })
     if (!resp.ok) return setRuntimeMsg({ kind: 'err', text: actionError(resp) })
     const j = resp.result as unknown as JobInfo
     setJobId(j.job_id)
-    setRuntimeMsg({ kind: 'info', text: `已派发 ${j.job_id}。平台在后台执行本层 agent，下面是实时日志。` })
+    setRuntimeMsg({ kind: 'info', text: fill(ui['rt.dispatched'], { job: j.job_id }) })
   }
 
   const onStop = async () => {
     if (!jobId) return
     setRuntimeMsg(null)
-    if (!agent.trim()) return setRuntimeMsg({ kind: 'err', text: '请先填写操作人' })
+    if (!agent.trim()) return setRuntimeMsg({ kind: 'err', text: ui['rt.operatorRequired'] })
     const resp = await run({ action: 'stop_job', job: jobId, agent: agent.trim() })
     if (!resp.ok) return setRuntimeMsg({ kind: 'err', text: actionError(resp) })
-    setRuntimeMsg({ kind: 'info', text: '已请求停止：当前工具调用结束后停下。' })
+    setRuntimeMsg({ kind: 'info', text: ui['rt.stopRequested'] })
   }
 
   const onRedo = async () => {
     setFormError('')
     setNotice(null)
-    if (!agent.trim()) return setFormError('请先在右上角填写操作人——重做要记名')
-    if (!window.confirm('会新建一个同层的新包（旧包保留作审计），归到同一个任务/迭代。继续？')) return
+    if (!agent.trim()) return setFormError(ui['err.operatorRedo'])
+    if (!window.confirm(ui['confirm.redo'])) return
     const resp = await run({ action: 'redo_layer', pkg, agent: agent.trim() })
     if (!resp.ok) return setFormError(actionError(resp))
     nav(layerHref(String(resp.result?.package_id ?? '')))
@@ -534,7 +569,7 @@ function Detail({ pkg }: { pkg: string }) {
     if (!resp.ok) return setNotice({ kind: 'err', title: actionError(resp) })
     const v = String(resp.result?.verdict ?? '')
     const rep = resp.result?.report as Partial<GateReport> | undefined
-    const base = verdictText(v)
+    const base = verdictText(v, lang)
     let { kind, title } = base
     if (v === 'pass') {
       // 核对通过 ≠ 可以交给下游：还有事等人决定时要说清楚
@@ -542,7 +577,7 @@ function Detail({ pkg }: { pkg: string }) {
       const pend = fresh?.card.receipts.filter((r) => r.pending).length ?? 0
       if (pend) {
         kind = 'info'
-        title = `核对通过。但还有 ${pend} 件事等人决定——在下面「人的决定」里处理完，这一层才能交给下游。`
+        title = fill(ui['notice.checkPending'], { n: pend })
       }
     }
     setNotice({
@@ -557,23 +592,31 @@ function Detail({ pkg }: { pkg: string }) {
     if (!resp.ok) return setNotice({ kind: 'err', title: actionError(resp) })
     const path = String(resp.result?.path ?? '')
     const contract = String(resp.result?.contract_path ?? '')
-    setNotice({ kind: 'ok', title: `已生成 L${c.layer.slice(1)} ${reportLabel}${path ? `：${path}` : ''}${contract ? `；契约文件：${contract}` : ''}` })
+    setNotice({
+      kind: 'ok',
+      title: fill(ui['notice.report'], {
+        layer: c.layer.slice(1),
+        label: reportLabel,
+        path: path ? fill(ui['notice.reportPath'], { path }) : '',
+        contract: contract ? fill(ui['notice.reportContract'], { path: contract }) : '',
+      }),
+    })
   }
 
   const onPropose = async () => {
     setFormError('')
-    if (!summary.trim()) return setFormError('请用一句话写明决定了什么')
+    if (!summary.trim()) return setFormError(ui['err.summary'])
     if (!needAgent()) return
     const text = summary.trim()
     const resp = await run({ action: 'propose', pkg, summary: text, rationale: rationale.trim(), agent: agent.trim() })
     if (!resp.ok) return setFormError(actionError(resp))
     setPanel(null); setSummary(''); setRationale('')
-    setNotice({ kind: 'ok', title: `已补记：「${text}」。它现在是待批事项，等人批准。` })
+    setNotice({ kind: 'ok', title: fill(ui['notice.proposed'], { text }) })
   }
 
   const onPreview = async () => {
     setFormError('')
-    if (!reviseReason.trim()) return setFormError('请先写明作废的原因')
+    if (!reviseReason.trim()) return setFormError(ui['err.reviseReason'])
     if (!needAgent()) return
     const resp = await run({ action: 'revise', pkg, reason: reviseReason.trim(), dry_run: true, agent: agent.trim() })
     if (!resp.ok) return setFormError(actionError(resp))
@@ -581,22 +624,22 @@ function Detail({ pkg }: { pkg: string }) {
   }
   const onRevise = async () => {
     if (preview === null) return
-    if (!window.confirm(`将作废本包和下游共 ${preview.length} 个包，界面上没有撤销。确定执行？`)) return
+    if (!window.confirm(fill(ui['confirm.revise'], { n: preview.length }))) return
     const why = reviseReason.trim()
     const resp = await run({ action: 'revise', pkg, reason: why, agent: agent.trim() })
     if (!resp.ok) return setFormError(actionError(resp))
     const n = strList(resp.result?.affected).length
     setPanel(null); setReviseReason(''); setPreview(null)
-    setNotice({ kind: 'ok', title: `已作废 ${n} 个包（含本包）。原因已留痕：${why}` })
+    setNotice({ kind: 'ok', title: fill(ui['notice.revised'], { n, reason: why }) })
   }
 
   const onArchiveBrief = async () => {
     setNotice(null)
-    if (!agent.trim()) { setFormError('请先在右上角填写操作人——留档要署名'); return }
+    if (!agent.trim()) { setFormError(ui['err.operatorArchive']); return }
     const resp = await run({ action: 'brief_out', pkg, by: agent.trim(), agent: agent.trim() })
     if (!resp.ok) { setFormError(actionError(resp)); return }
     setFormError('')
-    setNotice({ kind: 'ok', title: `简报已留档（指纹 ${String(resp.result?.sha256 ?? '')}）` })
+    setNotice({ kind: 'ok', title: fill(ui['notice.archived'], { sha: String(resp.result?.sha256 ?? '') }) })
   }
 
   const onBrief = async () => {
@@ -604,7 +647,7 @@ function Detail({ pkg }: { pkg: string }) {
     open('brief')
     const resp = await api.action({ action: 'ask', pkg })
     if (resp.ok && typeof resp.result?.brief === 'string') setBrief(resp.result.brief)
-    else setFormError(resp.ok ? '没有取到简报' : actionError(resp))
+    else setFormError(resp.ok ? ui['err.noBrief'] : actionError(resp))
   }
 
   const takes = iface.takes ?? []
@@ -629,25 +672,25 @@ function Detail({ pkg }: { pkg: string }) {
     }
     return order.filter((k) => m.has(k)).map((k) => m.get(k)!)
   })()
-  const REPORT_META: Record<string, { label: string; file: string }> = {
-    L2: { label: '归因报告', file: 'L2-attribution-report' },
-    L3: { label: '方案报告', file: 'L3-solution-report' },
-    L4: { label: '契约交付', file: 'L4-contract-report' },
-    L5: { label: 'RTL 报告', file: 'L5-rtl-report' },
-    L6: { label: '集成报告', file: 'L6-integration-report' },
-    L7: { label: '实验报告', file: 'L7-experiment-report' },
-    L8: { label: '结论报告', file: 'L8-conclusion-report' },
+  const REPORT_META: Record<string, { labelKey: string; file: string }> = {
+    L2: { labelKey: 'report.L2', file: 'L2-attribution-report' },
+    L3: { labelKey: 'report.L3', file: 'L3-solution-report' },
+    L4: { labelKey: 'report.L4', file: 'L4-contract-report' },
+    L5: { labelKey: 'report.L5', file: 'L5-rtl-report' },
+    L6: { labelKey: 'report.L6', file: 'L6-integration-report' },
+    L7: { labelKey: 'report.L7', file: 'L7-experiment-report' },
+    L8: { labelKey: 'report.L8', file: 'L8-conclusion-report' },
   }
   const reportMeta = REPORT_META[c.layer]
-  const reportLabel = reportMeta?.label ?? '交付报告'
+  const reportLabel = reportMeta ? ui[reportMeta.labelKey] : ui['report.default']
   const reportFile = reportMeta?.file ?? ''
   const isContractLayer = c.layer === 'L4'
   const pendingCount = c.receipts.filter((r) => r.pending).length
   const applicableChecks = c.checks.filter((ch) => ch.ok !== null)
   const passedChecks = applicableChecks.filter((ch) => ch.ok).length
   const checkWord = c.checked_at
-    ? (c.state.verdict === 'pass' ? '通过' : c.state.verdict === 'needs_decision' ? '只差签字' : '未通过')
-    : '未核对'
+    ? (c.state.verdict === 'pass' ? ui['checks.wordPass'] : c.state.verdict === 'needs_decision' ? ui['checks.wordNeedsSign'] : ui['checks.wordFail'])
+    : ui['checks.wordNone']
   const nextInputs = (iface.open ?? []).filter((q) => q.ask !== 'human')
   const humanInputs = (iface.open ?? []).filter((q) => q.ask === 'human')
   const citedIds = new Set<string>()
@@ -667,18 +710,20 @@ function Detail({ pkg }: { pkg: string }) {
   const artifactRows = (items: typeof arts) => items.map((e) => (
     <div className="artifact-row" key={e.id}>
       <button type="button" className="artifact-open" onClick={() => setArtifactOpen(e.id)}
-        title="在工作台打开、审核或编辑">
+        title={ui['art.openTitle']}>
         <span className="mono artifact-path">{e.path || e.id}</span>
-        <span className="artifact-open-word">打开/审核</span>
+        <span className="artifact-open-word">{ui['art.openWord']}</span>
       </button>
       <span className="muted small">
         {artifactPurpose(e.artifact_type, e.path)} · {e.artifact_type}
         {e.hash ? ` · ${e.hash.slice(0, 12)}` : ''}
-        {e.for_test?.length ? ` · 支撑测试 ${e.for_test.join('、')}` : e.cited === false ? ' · 未被结论引用' : ''}
+        {e.for_test?.length
+          ? fill(ui['ev.supportsTests'], { ids: e.for_test.join(listSep(lang)) })
+          : e.cited === false ? ui['ev.uncited'] : ''}
       </span>
       {originText(e.origin, e.path) && (
         <span className={'artifact-origin' + (e.origin?.kind === 'own' ? '' : ' not-new')}>
-          来源：{originText(e.origin, e.path)}
+          {fill(ui['art.origin'], { text: originText(e.origin, e.path) })}
         </span>
       )}
     </div>
@@ -687,27 +732,27 @@ function Detail({ pkg }: { pkg: string }) {
   return (
     <div className="ld">
       <div className="ld-top">
-        <Link className="back" to={flowHref(c.task_id, c.iteration_id)}>‹ 返回流程编排</Link>
+        <Link className="back" to={flowHref(c.task_id, c.iteration_id)}>‹ {ui['back.flow']}</Link>
         <div className="head-actions">
           {invalidated ? (
             <>
-              <span className="muted small">本包已作废：不再提供核对 / 签字 / 派发；作废前的内容只在下方原始记录里</span>
-              <button className="tf-btn primary" disabled={busy} onClick={onRedo}>重做本层</button>
+              <span className="muted small">{ui['top.invalidatedNote']}</span>
+              <button className="tf-btn primary" disabled={busy} onClick={onRedo}>{ui['top.redo']}</button>
             </>
           ) : (
             <>
-              <button className="tf-btn primary" disabled={busy} onClick={onCheck}>核对</button>
+              <button className="tf-btn primary" disabled={busy} onClick={onCheck}>{ui['top.check']}</button>
               <button className="tf-btn" disabled={busy || c.state.word === '未开始'}
                 title={c.state.word === '未开始'
-                  ? '本层还没有产出；开工前的约束请写进任务目标或迭代理由'
-                  : '把已经发生/已经产出的选择补成记录；不是预先批准'}
-                onClick={() => open(panel === 'propose' ? null : 'propose')}>补记决定</button>
+                  ? ui['top.proposeDisabled']
+                  : ui['top.proposeTitle']}
+                onClick={() => open(panel === 'propose' ? null : 'propose')}>{ui['top.propose']}</button>
               <button className="tf-btn" onClick={() => setDecisionsOpen(true)}>
-                人的决定{pendingCount > 0 ? `（${pendingCount}）` : ''}
+                {ui['top.decisions']}{pendingCount > 0 ? fill(ui['top.count'], { n: pendingCount }) : ''}
               </button>
-              <button className="tf-btn danger" disabled={busy} onClick={() => open(panel === 'revise' ? null : 'revise')}>作废并重做</button>
-              <button className="tf-btn" onClick={onBrief}>{panel === 'brief' ? '收起简报' : '开工简报'}</button>
-              <button className="tf-btn" disabled={busy} onClick={onArchiveBrief}>留档</button>
+              <button className="tf-btn danger" disabled={busy} onClick={() => open(panel === 'revise' ? null : 'revise')}>{ui['top.revise']}</button>
+              <button className="tf-btn" onClick={onBrief}>{panel === 'brief' ? ui['top.briefHide'] : ui['top.brief']}</button>
+              <button className="tf-btn" disabled={busy} onClick={onArchiveBrief}>{ui['top.archive']}</button>
             </>
           )}
         </div>
@@ -715,27 +760,30 @@ function Detail({ pkg }: { pkg: string }) {
 
       <header className="ld-head">
         <div className="ld-title">
-          <span className="ld-layer">{c.layer} {c.layer_name}</span>
+          <span className="ld-layer">{c.layer} {layerName(c.layer, lang)}</span>
           <StateChip word={c.state.word} />
           <h1>{c.title}</h1>
         </div>
-        <div className="ld-why">{c.state.word}——{c.state.why}</div>
+        <div className="ld-why">{fill(ui['meta.stateWhy'], { word: stateWordLabel(c.state.word, lang), reason: c.state.why })}</div>
         {c.state.word === '核对通过' && c.state.scope && (
           <div className="ld-scope">
-            核对了：{c.state.scope.checked.join('、')}。没有核对：{c.state.scope.unchecked.join('、')}。
+            {fill(ui['meta.scope'], {
+              checked: c.state.scope.checked.join(listSep(lang)),
+              unchecked: c.state.scope.unchecked.join(listSep(lang)),
+            })}
           </div>
         )}
         <div className="ld-meta">
           {c.iteration_label && <span>{c.iteration_label}</span>}
-          {taskTitle && <span>任务：{taskTitle}</span>}
-          {c.owner && <span>负责：{c.owner}</span>}
+          {taskTitle && <span>{fill(ui['meta.task'], { title: taskTitle })}</span>}
+          {c.owner && <span>{fill(ui['meta.owner'], { name: c.owner })}</span>}
           {c.context.brief
-            ? <span>开工简报：{fmtTime(c.context.brief.at)}（{c.context.brief.by}）</span>
-            : <span>开工简报：还没有留档</span>}
-          {c.context.pulls.length > 0 && <span>另读上游 {c.context.pulls.length} 处</span>}
+            ? <span>{fill(ui['meta.brief'], { time: fmtTime(c.context.brief.at), by: c.context.brief.by })}</span>
+            : <span>{ui['meta.briefNone']}</span>}
+          {c.context.pulls.length > 0 && <span>{fill(ui['meta.pulls'], { n: c.context.pulls.length })}</span>}
           {lastRun && (
             <span>
-              上次执行：{lastRun.agent}
+              {fill(ui['meta.lastRun'], { agent: lastRun.agent })}
               {lastRun.model ? ` · ${lastRun.model}` : ''}
               {lastRun.duration_s != null ? ` · ${lastRun.duration_s}s` : ''}
             </span>
@@ -746,20 +794,19 @@ function Detail({ pkg }: { pkg: string }) {
 
       {invalidated && (
         <ActionNotice kind="err">
-          <strong>本包已作废</strong>
+          <strong>{ui['inv.head']}</strong>
           <div>{c.state.why}</div>
-          <div style={{ marginTop: 4 }}>
-            作废前的交付、结论与证据不再在页面上呈现，也不再参与核对或下游引用；
-            需要审计时展开最下方的「原始记录」。点右上角「重做本层」会新建一个同层的新包，旧包保留作审计。
-          </div>
+          <div style={{ marginTop: 4 }}>{ui['inv.body']}</div>
         </ActionNotice>
       )}
 
       {!invalidated && (
         <details className="checks-compact">
           <summary>
-            核对：{checkWord} · {passedChecks}/{applicableChecks.length} 项通过
-            <span className="muted"> · 上次 {c.checked_at ? fmtTime(c.checked_at) : '从未'}（展开看逐项）</span>
+            {fill(ui['checks.summary'], { word: checkWord, passed: passedChecks, total: applicableChecks.length })}
+            <span className="muted">
+              {fill(ui['checks.last'], { time: c.checked_at ? fmtTime(c.checked_at) : ui['checks.never'] })}
+            </span>
           </summary>
           <div className="checks">
             {c.checks.map((ch) => (
@@ -779,7 +826,7 @@ function Detail({ pkg }: { pkg: string }) {
           <div>{notice.title}</div>
           {notice.report && (notice.report.blocks.length > 0 || notice.report.warns.length > 0) && (
             <details>
-              <summary>核对的详细结果</summary>
+              <summary>{ui['checks.details']}</summary>
               {notice.report.blocks.length > 0 && <ul>{notice.report.blocks.map((b) => <li key={b} className="why">{b}</li>)}</ul>}
               {notice.report.warns.length > 0 && <ul>{notice.report.warns.map((w) => <li key={w} className="soft">{w}</li>)}</ul>}
             </details>
@@ -788,56 +835,54 @@ function Detail({ pkg }: { pkg: string }) {
       )}
 
       <div className="runtime-bar">
-        <strong>平台内部运行</strong>
+        <strong>{ui['rt.title']}</strong>
         {invalidated ? (
-          <span className="muted small">本包已作废，不能派发</span>
+          <span className="muted small">{ui['rt.invalidated']}</span>
         ) : !runtime?.config.configured ? (
           <span className="muted small">
-            未配置模型，<Link to="/agents">去 Agent 管理 → 运行时</Link> 填 base_url / model / api_key
+            {ui['rt.notConfiguredPre']}<Link to="/agents">{ui['rt.agentsLink']}</Link>{ui['rt.notConfiguredPost']}
           </span>
         ) : (
           <>
-            <span className="muted small">模型 <span className="mono">{runtime.config.model}</span></span>
-            <span className="muted small">引擎 {runtime.config.engine === 'langgraph' ? 'langgraph（L1–L8 领域工具）' : 'v1'}</span>
+            <span className="muted small">{ui['rt.model']}<span className="mono">{runtime.config.model}</span></span>
+            <span className="muted small">{ui['rt.engine']}{runtime.config.engine === 'langgraph' ? ui['rt.engineLanggraph'] : 'v1'}</span>
             <label className="cfg-inline">
               <input type="checkbox" checked={autoDispatch} onChange={(e) => setAutoDispatch(e.target.checked)} />
-              核对通过后自动派下一个可开工的框（无包 / 已作废 / 已通过 / 待人决定就停）
+              {ui['rt.auto']}
             </label>
             <button className="tf-btn primary mini" disabled={busy || (!!job && !JOB_TERMINAL.has(job.status))} onClick={onDispatch}
-              title="开工前只检查包、上游与运行时；核对是 agent 收工后的检查，缺交付由 agent 补">
-              派给 agent 开工
+              title={ui['rt.dispatchTitle']}>
+              {ui['rt.dispatch']}
             </button>
             {job && !JOB_TERMINAL.has(job.status) && (
-              <button className="tf-btn danger mini" disabled={busy} onClick={onStop}>停止</button>
+              <button className="tf-btn danger mini" disabled={busy} onClick={onStop}>{ui['rt.stop']}</button>
             )}
             {runtime.active_job && runtime.active_job.package_id !== pkg && (
-              <span className="muted small">另一个作业在跑：{runtime.active_job.job_id}</span>
+              <span className="muted small">{fill(ui['rt.otherJob'], { id: runtime.active_job.job_id })}</span>
             )}
           </>
         )}
       </div>
       {!invalidated && c.state.word === '未开始' && (
         <div className="cfg-hint" style={{ margin: '-4px 0 10px' }}>
-          核对是 agent 收工后的检查；开工前缺的交付由 agent 补。只有运行时未配置、包已作废、上游未验证
-          这类前置问题才需要先处理。
+          {ui['rt.notStartedHint']}
         </div>
       )}
       {runtimeMsg && <ActionNotice kind={runtimeMsg.kind}>{runtimeMsg.text}</ActionNotice>}
       {job && !invalidated && (
         <div className="runtime-job">
           <div className="cfg-meta">
-            <span>状态 <b>{JOB_STATUS[job.status] ?? job.status}</b></span>
-            {job.node && <span>节点 {job.node}</span>}
+            <span>{ui['jobcfg.status']} <b>{jobStatusLabel(job.status, lang)}</b></span>
+            {job.node && <span>{fill(ui['jobcfg.node'], { node: job.node })}</span>}
             {job.engine === 'langgraph' && <span>langgraph</span>}
-            <span>{job.turns} 步模型调用</span>
-            {job.gate_verdict && <span>核对 {job.gate_verdict}</span>}
-            {job.signoff_decision_id && <span>待签 <span className="mono">{job.signoff_decision_id}</span></span>}
+            <span>{fill(ui['job.turns'], { n: job.turns })}</span>
+            {job.gate_verdict && <span>{fill(ui['jobcfg.gate'], { verdict: verdictLabel(job.gate_verdict, lang) })}</span>}
+            {job.signoff_decision_id && <span>{ui['jobcfg.pendingSign']} <span className="mono">{job.signoff_decision_id}</span></span>}
             {job.duration_s != null && <span>{job.duration_s}s</span>}
             <span className="mono">{job.job_id}</span>
           </div>
           <div className="cfg-hint">
-            一次派发是一个作业；“步”是模型调用/工具步，不是平台迭代。下面是每步的思考、行动和观察，
-            原始日志收在折叠里。
+            {ui['jobcfg.hint']}
           </div>
           <JobTimeline
             job={job}
@@ -849,41 +894,40 @@ function Detail({ pkg }: { pkg: string }) {
 
       {panel === 'propose' && (
         <div className="inline-form">
-          <strong className="small">补记一个决定</strong>
+          <strong className="small">{ui['panel.proposeTitle']}</strong>
           <div className="form-hint">
-            这里是把已经发生、或本层已经产出的选择补成记录，不是预先批准未知的工作。
-            本层结果出来后点「核对」，平台会按产出自动生成待签事项；开工前的约束请写进任务目标或迭代理由。
+            {ui['panel.proposeHint']}
           </div>
-          <label>决定了什么（一句话）
-            <input value={summary} maxLength={80} placeholder="如：基线按虚拟原型口径拍定" onChange={(e) => setSummary(e.target.value)} />
+          <label>{ui['dec.summaryLabel']}
+            <input value={summary} maxLength={80} placeholder={ui['dec.summaryPlaceholder']} onChange={(e) => setSummary(e.target.value)} />
           </label>
-          <label>详细依据（可省略）
+          <label>{ui['dec.rationaleLabel']}
             <textarea rows={2} value={rationale} onChange={(e) => setRationale(e.target.value)} />
           </label>
           <div className="form-btns">
-            <button className="tf-btn primary mini" disabled={busy} onClick={onPropose}>记下</button>
-            <button className="tf-btn mini" onClick={() => setPanel(null)}>取消</button>
+            <button className="tf-btn primary mini" disabled={busy} onClick={onPropose}>{ui['panel.recordBtn']}</button>
+            <button className="tf-btn mini" onClick={() => setPanel(null)}>{ui['action.cancel']}</button>
           </div>
         </div>
       )}
 
       {panel === 'revise' && (
         <div className="inline-form">
-          <strong className="small">作废并重做</strong>
-          <div className="form-hint">本包和它下游的包都会作废（下游用到的结论不再成立）。作废之后重新建包、重做。</div>
-          <label>作废的原因
+          <strong className="small">{ui['top.revise']}</strong>
+          <div className="form-hint">{ui['panel.reviseHint']}</div>
+          <label>{ui['panel.reviseReasonLabel']}
             <textarea rows={2} value={reviseReason} onChange={(e) => { setReviseReason(e.target.value); setPreview(null) }} />
           </label>
           <div className="form-btns">
-            <button className="tf-btn mini" disabled={busy} onClick={onPreview}>看会影响哪些包</button>
+            <button className="tf-btn mini" disabled={busy} onClick={onPreview}>{ui['panel.previewAction']}</button>
             <button className="tf-btn danger mini" disabled={busy || preview === null} onClick={onRevise}>
-              确认作废{preview ? `（${preview.length} 个包）` : ''}
+              {fill(ui['panel.confirmRevise'], { count: preview ? fill(ui['panel.reviseCount'], { n: preview.length }) : '' })}
             </button>
-            <button className="tf-btn mini" onClick={() => setPanel(null)}>取消</button>
+            <button className="tf-btn mini" onClick={() => setPanel(null)}>{ui['action.cancel']}</button>
           </div>
           {preview !== null && (
             <div className="form-hint">
-              将作废 {preview.length} 个包（含本包）：
+              {fill(ui['panel.previewList'], { n: preview.length })}
               <div className="mono small" style={{ maxHeight: 160, overflow: 'auto' }}>{preview.join('\n')}</div>
             </div>
           )}
@@ -892,34 +936,32 @@ function Detail({ pkg }: { pkg: string }) {
 
       {panel === 'brief' && (
         <div className="inline-form">
-          <strong className="small">给这一层 agent 的工作简报</strong>
+          <strong className="small">{ui['panel.briefTitle']}</strong>
           <div className="form-hint">
-            给这一层 agent 的全部内容：任务目标原话、这一层要交什么、上游卡片上的结论和证据、接口卡的写法。
-            「留档」会把它写成这个包目录下的 brief.md，并记下时间、署名、指纹与所含上游；之后就能查到这一层开工时拿到了什么。
+            {ui['panel.briefHint']}
           </div>
           {brief
             ? (
               <>
                 <pre className="brief">{brief}</pre>
                 <div className="form-btns">
-                  <button className="tf-btn mini" onClick={() => navigator.clipboard?.writeText(brief)}>复制</button>
+                  <button className="tf-btn mini" onClick={() => navigator.clipboard?.writeText(brief)}>{ui['action.copy']}</button>
                 </div>
               </>
             )
-            : <div className="form-hint">生成中…</div>}
+            : <div className="form-hint">{ui['panel.briefGenerating']}</div>}
         </div>
       )}
 
       <div className={'ld-grid' + (invalidated ? ' invalidated' : '')}>
         {/* 目标：只留目标原话与本层问题；角色/skills/tools 在 Agent 管理里 */}
         <section className="block ld-goal">
-          <div className="block-title"><strong>目标</strong><span className="note">不变量：每一层看到的都是这同一句</span></div>
-          <div className="goal-text">{c.goal || '（这个包没有归到任务，没有目标原话）'}</div>
-          <div className="block-k">这一层要回答的问题</div>
+          <div className="block-title"><strong>{ui['goal.title']}</strong><span className="note">{ui['goal.note']}</span></div>
+          <div className="goal-text">{c.goal || ui['goal.empty']}</div>
+          <div className="block-k">{ui['goal.question']}</div>
           <div className="qa">{iface.question || g.question}</div>
           <div className="cfg-hint" style={{ marginTop: 12 }}>
-            谁做这一层、用什么 skills / tools、可写范围与禁区，在 <Link to="/agents">Agent 管理</Link> 里维护；
-            这里不重复展示。
+            {ui['goal.agentHintPre']}<Link to="/agents">{ui['goal.agentHintLink']}</Link>{ui['goal.agentHintPost']}
           </div>
         </section>
 
@@ -929,54 +971,55 @@ function Detail({ pkg }: { pkg: string }) {
           <>
         <section className="block ld-out" id="ld-delivery">
           <div className="block-title">
-            <strong>交付</strong>
-            <span className="note">这一层交出的文件、结论，以及给下一层的输入</span>
-            {iface.derived && <span className="note">没有接口卡：从原有字段摘录，每条注明摘自哪里</span>}
+            <strong>{ui['dl.title']}</strong>
+            <span className="note">{ui['dl.note']}</span>
+            {iface.derived && <span className="note">{ui['dl.derivedNote']}</span>}
             {reportMeta && (
               <button className="tf-btn mini" disabled={busy} onClick={onReport} style={{ marginLeft: 'auto' }}>
                 {arts.some((a) => a.artifact_type === 'report' && a.path?.includes(reportFile))
-                  ? `重新生成${reportLabel}` : `生成${reportLabel}`}
+                  ? fill(ui['dl.regenerate'], { label: reportLabel })
+                  : fill(ui['dl.generate'], { label: reportLabel })}
               </button>
             )}
           </div>
 
-          <div className="block-k">本层交付</div>
-          <div className="qa">{g.produces || '（未定义）'}</div>
-          <div className="cfg-meta">交付项：{g.deliverables.join(' / ') || '—'}</div>
+          <div className="block-k">{ui['dl.layerDeliverables']}</div>
+          <div className="qa">{g.produces || ui['dl.undefined']}</div>
+          <div className="cfg-meta">{fill(ui['dl.items'], { items: g.deliverables.join(' / ') || '—' })}</div>
 
-          <div className="block-k">人读交付</div>
-          <div className="artifact-note">交付件两面：这里是人读报告；机器可读 JSON 收在下面，给人看的默认是人读面。</div>
-          {humanArts.length ? artifactRows(humanArts) : <div className="muted small">还没有人读交付。</div>}
+          <div className="block-k">{ui['dl.human']}</div>
+          <div className="artifact-note">{ui['dl.humanNote']}</div>
+          {humanArts.length ? artifactRows(humanArts) : <div className="muted small">{ui['dl.humanEmpty']}</div>}
 
-          <div className="block-k">机器可读（给 agent）</div>
+          <div className="block-k">{ui['dl.machine']}</div>
           {machineArts.length ? (
             <details className="machine-delivery">
-              <summary>agent JSON / 契约文件（{machineArts.length}）</summary>
+              <summary>{fill(ui['dl.machineSummary'], { n: machineArts.length })}</summary>
               {artifactRows(machineArts)}
             </details>
-          ) : <div className="muted small">还没有机器可读交付。</div>}
+          ) : <div className="muted small">{ui['dl.machineEmpty']}</div>}
 
-          <div className="block-k">证据/输入文件</div>
-          {evidenceArts.length ? artifactRows(evidenceArts) : <div className="muted small">没有额外证据/输入文件。</div>}
+          <div className="block-k">{ui['dl.evidenceFiles']}</div>
+          {evidenceArts.length ? artifactRows(evidenceArts) : <div className="muted small">{ui['dl.evidenceEmpty']}</div>}
 
           <div className="block-k">
-            交给下游的结论
-            <span className="note">按类型归组；下游只读这些结论，S 编号用于引用</span>
+            {ui['dl.gives']}
+            <span className="note">{ui['dl.givesNote']}</span>
           </div>
           {gives.length ? (
             <>
               <div className="conclusion-summary">
-                <strong>本层共 {gives.length} 条结论</strong>
-                {giveGroups.map((g) => (
-                  <span key={g.key}>{GIVE_KIND_LABEL[g.key]} {g.items.length}</span>
+                <strong>{fill(ui['dl.giveCount'], { n: gives.length })}</strong>
+                {giveGroups.map((group) => (
+                  <span key={group.key}>{giveKindLabel(group.key, lang)} {group.items.length}</span>
                 ))}
               </div>
               {giveGroups.map((group, gi) => (
                 <details className="give-group" key={group.key}
                   open={group.key === 'root_cause' || gi === 0}>
                   <summary>
-                    <span className="give-group-kind">{GIVE_KIND_LABEL[group.key]}</span>
-                    <span className="muted">{group.items.length} 条</span>
+                    <span className="give-group-kind">{giveKindLabel(group.key, lang)}</span>
+                    <span className="muted">{fill(ui['dl.groupCount'], { n: group.items.length })}</span>
                     <span className="give-group-ids">{group.items.map((x) => x.id).join(' / ')}</span>
                   </summary>
                   {group.items.map((x) => (
@@ -986,18 +1029,18 @@ function Detail({ pkg }: { pkg: string }) {
                 </details>
               ))}
             </>
-          ) : <div className="muted">（还没有产出）</div>}
+          ) : <div className="muted">{ui['dl.noGives']}</div>}
 
           {upstream.length > 0 && (
             <>
               <div className="block-k">
-                本层依据的上游
-                <span className="note">{c.parents_derived ? '按流程顺序推得' : '本层结论建立在哪些上游结论上'}</span>
+                {ui['dl.upstream']}
+                <span className="note">{c.parents_derived ? ui['dl.upstreamDerived'] : ui['dl.upstreamNote']}</span>
               </div>
               {upstream.map((u) => (
                 <div key={u.id} className="take">
-                  <Link to={layerHref(u.id)}>{u.layer ? `${u.layer} ${LAYER_NAME[u.layer] ?? ''}` : u.id}</Link>
-                  {u.text ? `：${u.text}` : <span className="muted">：只记了包号，没有写具体用了哪条结论</span>}
+                  <Link to={layerHref(u.id)}>{u.layer ? `${u.layer} ${layerName(u.layer, lang)}` : u.id}</Link>
+                  {u.text ? fill(ui['dl.statement'], { text: u.text }) : <span className="muted">{ui['dl.upstreamNoStatement']}</span>}
                   {taskPkgs.has(u.id) && <StateChip word={taskPkgs.get(u.id)!.state} small />}
                 </div>
               ))}
@@ -1006,21 +1049,21 @@ function Detail({ pkg }: { pkg: string }) {
 
           {nextInputs.length > 0 && (
             <>
-              <div className="block-k">给下一层的输入 <span className="note">不是遗留问题；下一层要据此工作</span></div>
+              <div className="block-k">{ui['dl.nextInputs']} <span className="note">{ui['dl.nextInputsNote']}</span></div>
               {nextInputs.map((q, i) => <div key={i} className="qa">· {q.question}</div>)}
             </>
           )}
 
           {humanInputs.length > 0 && (
             <>
-              <div className="block-k">待人回答 <span className="note">这些问题需要人给方向</span></div>
+              <div className="block-k">{ui['dl.humanInputs']} <span className="note">{ui['dl.humanInputsNote']}</span></div>
               {humanInputs.map((q, i) => <div key={i} className="qa">· {q.question}</div>)}
             </>
           )}
 
           {(iface.limits ?? []).length > 0 && (
             <>
-              <div className="block-k">适用边界</div>
+              <div className="block-k">{ui['dl.limits']}</div>
               {iface.limits!.map((l, i) => <div key={i} className="qa">· {l}</div>)}
             </>
           )}
@@ -1029,44 +1072,49 @@ function Detail({ pkg }: { pkg: string }) {
         {/* 证据：只回答一件事——每条结论有没有登记在册的依据 */}
         <section className="block ld-ev">
           <div className="block-title">
-            <strong>证据</strong>
-            <span className="note">{isContractLayer ? '契约层的依据：上游 takes + 契约文件；不要求 ART/RES 测试' : '结论 → 依据：每条结论只列它自己声明的依据'}</span>
+            <strong>{ui['ev.title']}</strong>
+            <span className="note">{isContractLayer ? ui['ev.noteContract'] : ui['ev.note']}</span>
           </div>
           <div className="ev-why">
-            {isContractLayer
-              ? 'L4 是 RTL 设计契约层：S1–S4 的依据是接口卡 takes 引用的上游结论，以及 contract_manifest 契约文件；本层不要求登记 ART/RES 测试。因此“登记证据 0 条”不等于没有依据。'
-              : '不同结论下面挂不同 ART，是接口卡里每条 S 的 evidence 列表不同：S1 用“负载/激励”依据，S3 用“基线源 + 激励”依据，并不表示同一个工件能证明所有结论。平台只核对“引用已登记、哈希一致”，因果关系由结论文字和依据类型表达；如果某条依据不该出现，改接口卡。'}
+            {isContractLayer ? ui['ev.whyContract'] : ui['ev.why']}
           </div>
-          {gives.length === 0 && <div className="muted small">还没有结论，因此没有可核对的依据。</div>}
+          {gives.length === 0 && <div className="muted small">{ui['ev.empty']}</div>}
           {gives.length > 0 && (
             <div className="ev-summary">
               {isContractLayer
-                ? `登记证据：${withEvidence.length}/${gives.length} 条 · 上游依据：${takes.length} 条 · 契约工件：${machineArts.length} 个`
-                : `结论依据：${withEvidence.length}/${gives.length} 条有登记依据`}
+                ? fill(ui['ev.summaryContract'], {
+                    withEv: withEvidence.length,
+                    total: gives.length,
+                    takes: takes.length,
+                    artifacts: machineArts.length,
+                  })
+                : fill(ui['ev.summary'], { withEv: withEvidence.length, total: gives.length })}
             </div>
           )}
           {isContractLayer && takes.length > 0 && (
             <div className="ev-takes">
-              <div className="block-k" style={{ marginTop: 6 }}>契约依据（上游结论）</div>
-              {takes.map((t, i) => (
-                <div key={`${t.from}-${i}`} className="ev-line">
-                  <Link to={layerHref(t.from)}>{t.from}</Link>：{t.statement}
+              <div className="block-k" style={{ marginTop: 6 }}>{ui['ev.contractBasis']}</div>
+              {takes.map((take, i) => (
+                <div key={`${take.from}-${i}`} className="ev-line">
+                  <Link to={layerHref(take.from)}>{take.from}</Link>{fill(ui['dl.statement'], { text: take.statement })}
                 </div>
               ))}
             </div>
           )}
           {withoutEvidence.length > 0 && !isContractLayer && (
-            <div className="ev-missing">没有写依据：{withoutEvidence.map((g) => g.id).join('、')}</div>
+            <div className="ev-missing">
+              {fill(ui['ev.missing'], { ids: withoutEvidence.map((x) => x.id).join(listSep(lang)) })}
+            </div>
           )}
           {isContractLayer && withoutEvidence.length > 0 && (
-            <div className="muted small">S1–S4 未挂 ART/RES；契约层允许，依据见上面的 takes。</div>
+            <div className="muted small">{ui['ev.contractNoArt']}</div>
           )}
           {c.criteria.length > 0
             && (c.layer === 'L7' || c.layer === 'L8' || c.criteria.some((r) => r.tests.length > 0 || r.waived)) && (
             <div className="ev-criteria">
-              <div className="block-k">判据来源</div>
+              <div className="block-k">{ui['ev.criteria']}</div>
               <div className="ev-why">
-                上游定下的判据原文，对照本页登记的同编号测试。按编号对应——编号相同不代表内容相同，请对照两边的原文。
+                {ui['ev.criteriaWhy']}
               </div>
               {c.criteria.map((r) => (
                 <div className="ev-crit" key={r.from_pkg + r.id}>
@@ -1077,10 +1125,14 @@ function Detail({ pkg }: { pkg: string }) {
                   <div className="ev-crit-text">{r.text}</div>
                   <div className="ev-crit-tests">
                     {r.waived
-                      ? <span className="muted">本层放弃这条判据：{r.waived}</span>
+                      ? <span className="muted">{fill(ui['ev.waived'], { reason: r.waived })}</span>
                       : r.tests.length > 0
-                        ? <>同编号测试：{r.tests.map((t) => `「${t.title}」（${verdictWord(t.verdict)}）`).join('、')}</>
-                        : <span className="ev-missing">同编号测试：无</span>}
+                        ? fill(ui['ev.sameIdTests'], {
+                            tests: r.tests
+                              .map((x) => fill(ui['ev.testEntry'], { title: x.title, verdict: verdictLabel(x.verdict, lang) }))
+                              .join(listSep(lang)),
+                          })
+                        : <span className="ev-missing">{ui['ev.sameIdNone']}</span>}
                   </div>
                 </div>
               ))}
@@ -1091,27 +1143,33 @@ function Detail({ pkg }: { pkg: string }) {
             return (
             <div className="ev-give" key={give.id}>
               <div className="ev-give-head">
-                结论 {i + 1} <span className="mono">{give.id}</span>
-                <span className="muted small">{GIVE_KIND_LABEL[giveKind(give)]}</span>
+                {fill(ui['ev.conclusion'], { n: i + 1 })} <span className="mono">{give.id}</span>
+                <span className="muted small">{giveKindLabel(giveKind(give), lang)}</span>
               </div>
               {(give.evidence ?? []).map((id) => {
                 const e = ev.get(id)
-                if (!e) return <div className="ev-missing" key={id}>{id}：不在登记册</div>
+                if (!e) return <div className="ev-missing" key={id}>{fill(ui['ev.notRegistered'], { id })}</div>
                 if (e.kind === 'test') {
                   return (
                     <div className="ev-line" key={id}>
-                      {e.package_ref ? `来自 ${pkgShort(e.package_ref)} · ` : ''}
-                      测试「{e.title}」：{verdictWord(e.verdict)}（{e.strength ?? '—'}）{comparisonFlag(e)}
-                      {e.for_statement && e.for_statement.length > 0 ? ` · 支撑 ${e.for_statement.join('、')}` : ''}
+                      {e.package_ref ? fill(ui['ev.from'], { pkg: pkgShort(e.package_ref) }) : ''}
+                      {fill(ui['ev.testLine'], {
+                        title: e.title,
+                        verdict: verdictLabel(e.verdict, lang),
+                        strength: e.strength ?? '—',
+                      })}{comparisonFlag(e)}
+                      {e.for_statement && e.for_statement.length > 0
+                        ? fill(ui['ev.supports'], { ids: e.for_statement.join(listSep(lang)) })
+                        : ''}
                     </div>
                   )
                 }
                 return (
                   <div className="ev-line ev-line-art" key={id}>
-                    <span className="ev-arrow">依据</span>
+                    <span className="ev-arrow">{ui['ev.basis']}</span>
                     <button type="button" className="ev-art-open" onClick={() => setArtifactOpen(id)}
-                      title="打开/审核这个工件">
-                      工件 <span className="mono">{baseName(e.path) || e.id}</span>
+                      title={ui['ev.openArtifactTitle']}>
+                      {fill(ui['ev.artifact'], { name: '' })}<span className="mono">{baseName(e.path) || e.id}</span>
                     </button>
                     <span className="muted">
                       {artifactPurpose(e.artifact_type, e.path)} · {e.path || e.id}
@@ -1121,8 +1179,8 @@ function Detail({ pkg }: { pkg: string }) {
                       <span className="ev-origin">{originText(e.origin, e.path)}</span>
                     )}
                     {e.for_test?.length
-                      ? <span className="muted"> · 支撑测试 {e.for_test.join('、')}</span>
-                      : e.cited === false ? <span className="ev-missing"> · 未被结论引用</span> : null}
+                      ? <span className="muted">{fill(ui['ev.supportsTests'], { ids: e.for_test.join(listSep(lang)) })}</span>
+                      : e.cited === false ? <span className="ev-missing">{ui['ev.uncited']}</span> : null}
                   </div>
                 )
               })}
@@ -1131,13 +1189,19 @@ function Detail({ pkg }: { pkg: string }) {
           })}
           {tests.length > 0 && (
             <div className="ev-tests">
-              <div className="block-k">每条登记测试比的是什么</div>
+              <div className="block-k">{ui['ev.testCompareTitle']}</div>
               {tests.map((e) => (
                 <div className="ev-line ev-line-test" key={e.id}>
                   <div>
-                    {e.package_ref ? `来自 ${pkgShort(e.package_ref)} · ` : ''}
-                    测试「{e.title}」：{verdictWord(e.verdict)}（{e.strength ?? '—'}）
-                    {e.for_statement && e.for_statement.length > 0 ? ` · 支撑 ${e.for_statement.join('、')}` : ' · 没有被结论引用'}
+                    {e.package_ref ? fill(ui['ev.from'], { pkg: pkgShort(e.package_ref) }) : ''}
+                    {fill(ui['ev.testLine'], {
+                      title: e.title,
+                      verdict: verdictLabel(e.verdict, lang),
+                      strength: e.strength ?? '—',
+                    })}
+                    {e.for_statement && e.for_statement.length > 0
+                      ? fill(ui['ev.supports'], { ids: e.for_statement.join(listSep(lang)) })
+                      : ui['ev.notCited']}
                   </div>
                   <div className="ev-compare">{comparisonText(e)}</div>
                 </div>
@@ -1146,10 +1210,10 @@ function Detail({ pkg }: { pkg: string }) {
           )}
           {uncitedArts.length > 0 && (
             <details className="ev-more">
-              <summary>未被结论引用的登记物（{uncitedArts.length}）</summary>
+              <summary>{fill(ui['ev.uncitedArts'], { n: uncitedArts.length })}</summary>
               {uncitedArts.map((e) => (
                 <div className="ev-line" key={e.id}>
-                  工件 <span className="mono">{e.path || e.id}</span>
+                  {fill(ui['ev.artifact'], { name: '' })}<span className="mono">{e.path || e.id}</span>
                   {e.hash ? ` · ${e.hash.slice(0, 12)}` : ''}
                 </div>
               ))}
@@ -1157,7 +1221,7 @@ function Detail({ pkg }: { pkg: string }) {
           )}
           {c.reproduce_command && (
             <>
-              <div className="block-k">复现</div>
+              <div className="block-k">{ui['ev.reproduce']}</div>
               <div className="ev-cmd">{c.reproduce_command}</div>
             </>
           )}
@@ -1168,23 +1232,23 @@ function Detail({ pkg }: { pkg: string }) {
 
       {/* 原始记录：默认折叠 */}
       <details className="raw">
-        <summary>原始记录（完整 payload、接口卡、工件、核对报告）</summary>
+        <summary>{ui['raw.summary']}</summary>
         <div className="raw-cols">
           <div>
             <h4>payload</h4>
             <pre>{JSON.stringify(raw.payload, null, 2)}</pre>
           </div>
           <div>
-            <h4>接口卡（interface）</h4>
-            <pre>{raw.interface ? JSON.stringify(raw.interface, null, 2) : '（信封里没有 interface：上面显示的是从原有字段摘录的）'}</pre>
+            <h4>{ui['raw.interface']}</h4>
+            <pre>{raw.interface ? JSON.stringify(raw.interface, null, 2) : ui['raw.noInterface']}</pre>
           </div>
           <div>
-            <h4>工件与引用</h4>
+            <h4>{ui['raw.artifacts']}</h4>
             <pre>{JSON.stringify({ artifacts: raw.artifacts, decision_refs: raw.decision_refs, provenance: raw.provenance }, null, 2)}</pre>
           </div>
           <div>
-            <h4>核对报告（原文）</h4>
-            <pre>{c.gate_report || '（从未核对）'}{'\n\n'}内部结论：{c.state.verdict}{'\n'}生命周期：{c.state.lifecycle}</pre>
+            <h4>{ui['raw.gate']}</h4>
+            <pre>{c.gate_report || ui['raw.neverChecked']}{'\n\n'}{fill(ui['raw.verdict'], { verdict: c.state.verdict })}{'\n'}{fill(ui['raw.lifecycle'], { lifecycle: c.state.lifecycle })}</pre>
           </div>
         </div>
       </details>
@@ -1193,8 +1257,8 @@ function Detail({ pkg }: { pkg: string }) {
         <div className="modal-mask" onClick={() => setDecisionsOpen(false)}>
           <div className="cfg-viewer decision-modal" onClick={(e) => e.stopPropagation()}>
             <div className="tf-head">
-              <h2>人的决定</h2>
-              <button className="tf-close" onClick={() => setDecisionsOpen(false)}>关闭</button>
+              <h2>{ui['top.decisions']}</h2>
+              <button className="tf-close" onClick={() => setDecisionsOpen(false)}>{ui['action.close']}</button>
             </div>
             <DecisionWindow pkg={pkg} card={c} onNotice={setNotice} />
           </div>
@@ -1219,6 +1283,8 @@ function NewLayer() {
   const iterationId = params.get('iteration') ?? ''
   const layer = params.get('layer') ?? ''
   const work = useWork()
+  const [lang] = useLang()
+  const c = COPY[lang]
   const [agent] = useOperator()
   const { run, busy } = useAction()
   const nav = useNavigate()
@@ -1240,15 +1306,15 @@ function NewLayer() {
   if (!task || !it || !g) {
     return (
       <div className="ld">
-        <Link className="back" to={flowHref(task?.task_id, iterationId)}>‹ 返回流程编排</Link>
-        <div className="notice err" style={{ marginTop: 12 }}>没有找到这一层所属的迭代，或层号不合法。请从流程编排页点进来。</div>
+        <Link className="back" to={flowHref(task?.task_id, iterationId)}>‹ {c['back.flow']}</Link>
+        <div className="notice err" style={{ marginTop: 12 }}>{c['new.badIteration']}</div>
       </div>
     )
   }
 
   const create = async () => {
     setError('')
-    if (!agent.trim()) return setError('请先在右上角填写操作人——建包要记名')
+    if (!agent.trim()) return setError(c['err.operatorCreate'])
     const resp = await run({ action: 'new_pkg', iteration: iterationId, layer, agent: agent.trim() })
     if (!resp.ok) return setError(actionError(resp))
     nav(layerHref(String(resp.result?.package_id ?? '')))
@@ -1257,31 +1323,31 @@ function NewLayer() {
   return (
     <div className="ld">
       <div className="ld-top">
-        <Link className="back" to={flowHref(task.task_id, iterationId)}>‹ 返回流程编排</Link>
+        <Link className="back" to={flowHref(task.task_id, iterationId)}>‹ {c['back.flow']}</Link>
         <div className="head-actions">
-          <button className="tf-btn primary" disabled={busy} onClick={create}>生成本层的层包</button>
+          <button className="tf-btn primary" disabled={busy} onClick={create}>{c['new.create']}</button>
         </div>
       </div>
       <header className="ld-head">
         <div className="ld-title">
-          <span className="ld-layer">{g.layer} {g.name}</span>
-          <span className="state-chip" style={{ color: '#9a9aab', borderColor: '#9a9aab' }}>未开始</span>
+          <span className="ld-layer">{g.layer} {layerName(g.layer, lang)}</span>
+          <span className="state-chip" style={{ color: '#9a9aab', borderColor: '#9a9aab' }}>{stateWordLabel('未开始', lang)}</span>
         </div>
-        <div className="ld-why">这一层在「{it.label}」还没有层包。生成之后，把工作交给做这一层的 agent（「给 agent 的简报」）。</div>
-        <div className="ld-meta"><span>{it.label}</span><span>任务：{task.title}</span></div>
+        <div className="ld-why">{fill(c['new.noPackage'], { label: it.label })}</div>
+        <div className="ld-meta"><span>{it.label}</span><span>{fill(c['meta.task'], { title: task.title })}</span></div>
       </header>
       {error && <ActionNotice kind="err">{error}</ActionNotice>}
       <div className="ld-grid" style={{ gridTemplateAreas: '"goal"' }}>
         <section className="block ld-goal">
-          <div className="block-title"><strong>目标</strong><span className="note">不变量：每一层看到的都是这同一句</span></div>
+          <div className="block-title"><strong>{c['goal.title']}</strong><span className="note">{c['goal.note']}</span></div>
           <div className="goal-text">{task.goal.statement}</div>
-          <div className="block-k">这一层要回答的问题</div>
+          <div className="block-k">{c['goal.question']}</div>
           <div className="qa">{g.question}</div>
-          <div className="block-k">本层要交出</div>
+          <div className="block-k">{c['goal.produces']}</div>
           <div className="qa">{g.produces}</div>
-          <div className="cfg-meta">交付项：{g.deliverables.join(' / ') || '—'}</div>
+          <div className="cfg-meta">{fill(c['dl.items'], { items: g.deliverables.join(' / ') || '—' })}</div>
           <div className="cfg-hint" style={{ marginTop: 12 }}>
-            谁做这一层、用什么 skills / tools，在 <Link to="/agents">Agent 管理</Link> 里看。
+            {c['goal.newAgentHintPre']}<Link to="/agents">{c['goal.agentHintLink']}</Link>{c['goal.newAgentHintPost']}
           </div>
         </section>
       </div>

@@ -2,6 +2,8 @@ import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { api } from '../../api/client'
 import type { VersionContent, VersionEntry } from '../../types'
+import { useLang } from '../../i18n'
+import { COPY, fill } from '../../i18n/configPages'
 import { actionError, useAction } from '../shared/useAction'
 import { useOperator } from '../tasks/useOperator'
 import { ActionNotice } from '../shared/ui'
@@ -55,6 +57,8 @@ function DiffView({ oldText, newText }: { oldText: string; newText: string }) {
 
 /** Agent 定义的版本历史：看历史、对比当前、回滚。回滚本身也会先快照当前。 */
 export default function HistoryPanel({ target }: { target: string }) {
+  const [lang] = useLang()
+  const c = COPY[lang]
   const { data, isError, error } = useQuery({
     queryKey: ['history', 'agent', target],
     queryFn: () => api.history('agent', target),
@@ -65,8 +69,8 @@ export default function HistoryPanel({ target }: { target: string }) {
   const [compare, setCompare] = useState<VersionContent | null>(null)
   const [note, setNote] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null)
 
-  if (isError) return <div className="cfg-section"><div className="form-error">历史读取失败：{(error as Error).message}</div></div>
-  if (!data) return <div className="cfg-section"><span className="muted small">读取历史…</span></div>
+  if (isError) return <div className="cfg-section"><div className="form-error">{fill(c['hist.readFailed'], { error: (error as Error).message })}</div></div>
+  if (!data) return <div className="cfg-section"><span className="muted small">{c['hist.reading']}</span></div>
 
   const show = async (sha: string, mode: 'view' | 'compare') => {
     setNote(null)
@@ -75,47 +79,47 @@ export default function HistoryPanel({ target }: { target: string }) {
       if (mode === 'view') setView(v)
       else setCompare(v)
     } catch (e) {
-      setNote({ kind: 'err', text: `取历史版本失败：${(e as Error).message}` })
+      setNote({ kind: 'err', text: fill(c['hist.fetchFailed'], { error: (e as Error).message }) })
     }
   }
 
   const restore = async (e: VersionEntry) => {
     setNote(null)
-    if (!agent.trim()) return setNote({ kind: 'err', text: '请先在右上角填写操作人——回滚要记名' })
-    if (!window.confirm(`回滚到 ${e.sha.slice(0, 10)}（${e.at}，${e.by || '未署名'}）？\n\n当前内容会先存一份快照，回滚本身也能再回滚。`)) return
+    if (!agent.trim()) return setNote({ kind: 'err', text: c['hist.needOperator'] })
+    if (!window.confirm(fill(c['hist.confirmRestore'], { sha: e.sha.slice(0, 10), at: e.at, by: e.by || c['hist.unsigned'] }))) return
     const resp = await run({ action: 'agent_restore', target, sha: e.sha, agent: agent.trim() })
     if (!resp.ok) return setNote({ kind: 'err', text: actionError(resp) })
-    setNote({ kind: 'ok', text: `已回滚到 ${e.sha.slice(0, 10)}，已重新投影宿主定义。` })
+    setNote({ kind: 'ok', text: fill(c['hist.restored'], { sha: e.sha.slice(0, 10) }) })
   }
 
   return (
     <div className="cfg-section">
       <div className="cfg-section-title">
-        版本历史
-        <span className="muted small">当前 {data.current_sha.slice(0, 10)}</span>
+        {c['hist.title']}
+        <span className="muted small">{fill(c['hist.current'], { sha: data.current_sha.slice(0, 10) })}</span>
       </div>
-      <div className="cfg-hint">每次保存前先快照旧内容；回滚前也会快照当前内容。</div>
+      <div className="cfg-hint">{c['hist.hint']}</div>
       {note && <ActionNotice kind={note.kind}>{note.text}</ActionNotice>}
-      {data.entries.length === 0 && <div className="cfg-hint" style={{ marginTop: 8 }}>还没有通过界面保存过。</div>}
+      {data.entries.length === 0 && <div className="cfg-hint" style={{ marginTop: 8 }}>{c['hist.empty']}</div>}
       {data.entries.map((e) => (
         <div className={'cfg-entry' + (e.sha === data.current_sha ? ' now' : '')} key={e.sha + e.at}>
           <div className="cfg-entry-head">
             <span className="mono">{e.sha.slice(0, 10)}</span>
-            {e.sha === data.current_sha && <span className="cfg-badge">当前</span>}
-            <span className="muted small">{e.at} · {e.by || '未署名'}</span>
+            {e.sha === data.current_sha && <span className="cfg-badge">{c['hist.badgeCurrent']}</span>}
+            <span className="muted small">{e.at} · {e.by || c['hist.unsigned']}</span>
           </div>
           <div className="cfg-meta">
-            <span>{e.note || '保存'}</span>
+            <span>{e.note || c['hist.noteDefault']}</span>
             {e.add != null && (
               <span className="cfg-diffstat"><b className="add">+{e.add}</b> <b className="del">−{e.del ?? 0}</b></span>
             )}
-            <span>{e.lines} 行</span>
+            <span>{fill(c['hist.lines'], { n: e.lines })}</span>
           </div>
           <div className="cfg-entry-btns">
-            <button className="tf-btn mini" onClick={() => show(e.sha, 'view')}>查看</button>
-            <button className="tf-btn mini" onClick={() => show(e.sha, 'compare')}>对比当前</button>
+            <button className="tf-btn mini" onClick={() => show(e.sha, 'view')}>{c['hist.view']}</button>
+            <button className="tf-btn mini" onClick={() => show(e.sha, 'compare')}>{c['hist.compare']}</button>
             {e.sha !== data.current_sha && (
-              <button className="tf-btn mini danger" disabled={busy} onClick={() => restore(e)}>回滚</button>
+              <button className="tf-btn mini danger" disabled={busy} onClick={() => restore(e)}>{c['hist.rollback']}</button>
             )}
           </div>
         </div>
@@ -124,11 +128,11 @@ export default function HistoryPanel({ target }: { target: string }) {
         <div className="modal-mask" onClick={() => setView(null)}>
           <div className="cfg-viewer" onClick={(ev) => ev.stopPropagation()}>
             <div className="tf-head">
-              <h2>版本 {view.entry.sha.slice(0, 10)}</h2>
-              <button className="tf-close" onClick={() => setView(null)}>关闭</button>
+              <h2>{fill(c['hist.version'], { sha: view.entry.sha.slice(0, 10) })}</h2>
+              <button className="tf-close" onClick={() => setView(null)}>{c['btn.close']}</button>
             </div>
             <div className="cfg-meta" style={{ marginBottom: 8 }}>
-              <span>{view.entry.at} · {view.entry.by || '未署名'} · {view.entry.note}</span>
+              <span>{view.entry.at} · {view.entry.by || c['hist.unsigned']} · {view.entry.note}</span>
             </div>
             <pre className="cfg-pre">{view.text}</pre>
           </div>
@@ -138,10 +142,10 @@ export default function HistoryPanel({ target }: { target: string }) {
         <div className="modal-mask" onClick={() => setCompare(null)}>
           <div className="cfg-viewer" onClick={(ev) => ev.stopPropagation()}>
             <div className="tf-head">
-              <h2>对比当前：{compare.entry.sha.slice(0, 10)} → {data.current_sha.slice(0, 10)}</h2>
-              <button className="tf-close" onClick={() => setCompare(null)}>关闭</button>
+              <h2>{fill(c['hist.compareTitle'], { from: compare.entry.sha.slice(0, 10), to: data.current_sha.slice(0, 10) })}</h2>
+              <button className="tf-close" onClick={() => setCompare(null)}>{c['btn.close']}</button>
             </div>
-            <div className="cfg-hint">− 是历史版本的行，+ 是当前的行。</div>
+            <div className="cfg-hint">{c['hist.diffHint']}</div>
             <DiffView oldText={compare.text} newText={data.current} />
           </div>
         </div>
