@@ -46,3 +46,6 @@ __pycache__/
 
 # 评测/对比实验：研究过程与结果，不属于平台发布
 /platform/experiments/
+
+# 宿主生成的 agent 投影（不属于公开仓库；通用定义见 host-bindings/agents/）
+/.zcode/agents/

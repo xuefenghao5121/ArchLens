@@ -1,13 +1,15 @@
 ---
-name: sim-layer-l4
-description: >-
-  契约 agent（L4）：接口与时序怎么约定
-tools: Read, Write, Edit, Bash, Glob, Grep
-skills: flow-layer-discipline
+name: "sim-layer-l4"
+role: "design"
+layer: "L4"
+description: "契约 agent (L4): 接口与时序怎么约定"
+skills: ["flow-layer-discipline"]
+tools: ["wf:core"]
+writes: ["domains/*/L4_contract/（本层的层包）"]
+must_not: ["不给资源参数留空的验证状态", "不替人签字：approve / reject / gate --override / invalidate 只由人做；decide 的 reviewer 只能是 pending-user", "不改上游层包，不改别人的层包", "不为进入下一层而修改结论或隐藏失败"]
 ---
 
 <!-- GENERATED from platform/agents/L4_contract/agent.md — edit the source, then rerun platform/tools/bind_hosts.py -->
-
 # 契约 agent（L4）
 
 **这一层回答的问题**：接口与时序怎么约定
@@ -45,12 +47,3 @@ skills: flow-layer-discipline
 - 层间只传接口卡：下游只读你写在 gives 里的那几条，不读你的全文
 - 不为进入下一层而改结论、改判据或隐藏失败
 - 不替人签字：开工先 export WF_ACTOR=layer:L4；decide 只能是 pending-user，approve / reject / gate --override / invalidate 交给人
-
----
-
-## 这次派工的边界（投影器补；改源文件后重跑 platform/tools/bind_hosts.py）
-
-- 工具包（经 Bash 调）：wf:core（登记证据、核对本层）
-- 可写：domains/*/L4_contract/（本层的层包）
-- 不许做：不给资源参数留空的验证状态；不替人签字：approve / reject / gate --override / invalidate 只由人做；decide 的 reviewer 只能是 pending-user；不改上游层包，不改别人的层包；不为进入下一层而修改结论或隐藏失败
-- 宿主工具限制：Read, Write, Edit, Bash, Glob, Grep

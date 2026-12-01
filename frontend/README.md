@@ -1,7 +1,6 @@
 # OKComputer · 微架构混合仿真研究工作台（React 前端）
 
-对接 `platform/viz/server.py` 真实后端的 React 前端。设计说明见仓库根目录
-`VISUAL-WORKFLOW-DESIGN.md`（§11 是流程编排与层接口卡这一版）。
+对接 `platform/viz/server.py` 真实后端的 React 前端。
 
 ## 技术栈
 
@@ -166,7 +165,7 @@ src/
 - 在界面上编辑接口卡（现在只能由 agent 经命令行或直接改信封写）
 - 旧单文件只读页已退役；8899 只保留 API 跳转页
 - 权限模型（capabilities）、实时事件（SSE）
-- 视觉走查 + 可访问性 + 性能预算（设计文档 §8/12/13）
+- 视觉走查 + 可访问性 + 性能预算
 
 ## 看懂证据：页面直接告诉你「比的是什么、证明了什么」
 

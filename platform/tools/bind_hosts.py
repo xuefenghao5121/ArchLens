@@ -124,6 +124,65 @@ def project_agents(check=False):
     return results
 
 
+PORTABLE_AGENTS = ROOT / "host-bindings" / "agents"
+
+
+def project_portable_agents(check=False):
+    """platform/agents/<层>/agent.md → host-bindings/agents/<name>[.en].md。
+
+    通用格式：frontmatter 只含 name/role/layer/description/skills/tools/writes/must_not，
+    工具名使用平台工具包名（wf:core 等），不出现 ZCode 的 Read/Write/Bash 限制。其他 agent
+    框架可以直接读取这份定义；宿主特定的投影仍由 project_agents() 负责。
+    """
+    results = {"written": 0, "checked": 0, "drift": []}
+    for src in sorted(AGENTS.glob("*/agent.md")):
+        for suffix, path in ((".md", src), (".en.md", src.with_name("agent.en.md"))):
+            if not path.exists():
+                continue
+            meta, body = parse_agent_frontmatter(path.read_text(encoding="utf-8"))
+            host = meta.get("host_name", "")
+            if not host:
+                continue
+            en = suffix == ".en.md"
+            if en:
+                m = re.search(r"\*\*Question this layer answers:\*\*\s*(.+)", body)
+            else:
+                m = re.search(r"\*\*这一层回答的问题\*\*：(.+)", body)
+            question = (m.group(1).strip() if m else "")
+            desc = (f"{meta.get('name', '')} ({meta.get('layer', '')}): {question}"
+                    if question else meta.get("name", ""))
+
+            def arr(key):
+                return json.dumps(meta.get(key) or [], ensure_ascii=False)
+
+            fm = [
+                "---",
+                f"name: {json.dumps(host, ensure_ascii=False)}",
+                f"role: {json.dumps(meta.get('role', ''), ensure_ascii=False)}",
+                f"layer: {json.dumps(meta.get('layer', ''), ensure_ascii=False)}",
+                f"description: {json.dumps(desc, ensure_ascii=False)}",
+                f"skills: {arr('skills')}",
+                f"tools: {arr('tools')}",
+                f"writes: {arr('writes')}",
+                f"must_not: {arr('must_not')}",
+                "---",
+                "",
+                f"<!-- GENERATED from {path.relative_to(ROOT).as_posix()} — edit the source, then rerun platform/tools/bind_hosts.py -->",
+                "",
+            ]
+            content = "\n".join(fm) + body.strip() + "\n"
+            out = PORTABLE_AGENTS / f"{host}{'.en.md' if en else '.md'}"
+            out.parent.mkdir(parents=True, exist_ok=True)
+            results["checked"] += 1
+            if check:
+                if not out.exists() or out.read_text(encoding="utf-8") != content:
+                    results["drift"].append(str(out))
+            else:
+                out.write_text(content, encoding="utf-8")
+                results["written"] += 1
+    return results
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--hosts", nargs="+", default=["zcode", "manual"])
@@ -171,6 +230,11 @@ def main():
         results["written"] += projected["written"]
         results["checked"] += projected["checked"]
         results["drift"] += projected["drift"]
+
+    portable = project_portable_agents(args.check)
+    results["written"] += portable["written"]
+    results["checked"] += portable["checked"]
+    results["drift"] += portable["drift"]
 
     print(f"written={results['written']} checked={results['checked']} drift={len(results['drift'])}")
     for d in results["drift"]:

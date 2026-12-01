@@ -1,13 +1,15 @@
 ---
-name: sim-layer-l6
-description: >-
-  集成 agent（L6）：接进仿真器后还对不对
-tools: Read, Write, Edit, Bash, Glob, Grep
-skills: flow-layer-discipline
+name: "sim-layer-l6"
+role: "integration"
+layer: "L6"
+description: "集成 agent (L6): 接进仿真器后还对不对"
+skills: ["flow-layer-discipline"]
+tools: ["wf:core", "sim:gem5-build", "rtl:pycircuit-verilator"]
+writes: ["domains/*/L6_integration/（本层的层包）", "designs/<模块>/（对接与冒烟脚本）", "src/gem5/src/rtl/（SimObject 挂钩，必要时）"]
+must_not: ["不重复计时：先定清谁计算、谁计时", "不替人签字：approve / reject / gate --override / invalidate 只由人做；decide 的 reviewer 只能是 pending-user", "不改上游层包，不改别人的层包", "不为进入下一层而修改结论或隐藏失败"]
 ---
 
 <!-- GENERATED from platform/agents/L6_integration/agent.md — edit the source, then rerun platform/tools/bind_hosts.py -->
-
 # 集成 agent（L6）
 
 **这一层回答的问题**：接进仿真器后还对不对
@@ -45,12 +47,3 @@ skills: flow-layer-discipline
 - 层间只传接口卡：下游只读你写在 gives 里的那几条，不读你的全文
 - 不为进入下一层而改结论、改判据或隐藏失败
 - 不替人签字：开工先 export WF_ACTOR=layer:L6；decide 只能是 pending-user，approve / reject / gate --override / invalidate 交给人
-
----
-
-## 这次派工的边界（投影器补；改源文件后重跑 platform/tools/bind_hosts.py）
-
-- 工具包（经 Bash 调）：wf:core（登记证据、核对本层）、sim:gem5-build（gem5 构建（含 RTL 挂钩与独立构建目录））、rtl:pycircuit-verilator（RTL 工程构建与自测（pyCircuit / Verilator，含版本锁））
-- 可写：domains/*/L6_integration/（本层的层包）；designs/<模块>/（对接与冒烟脚本）；src/gem5/src/rtl/（SimObject 挂钩，必要时）
-- 不许做：不重复计时：先定清谁计算、谁计时；不替人签字：approve / reject / gate --override / invalidate 只由人做；decide 的 reviewer 只能是 pending-user；不改上游层包，不改别人的层包；不为进入下一层而修改结论或隐藏失败
-- 宿主工具限制：Read, Write, Edit, Bash, Glob, Grep
