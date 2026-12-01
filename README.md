@@ -53,7 +53,7 @@ cd ArchLens
 # 初始化证据存储（生成 platform/store/；可重复执行，不会清空已有内容）
 python3 platform/tools/wf.py init-store
 
-# 先做三项自检：层说明、案例清单、引擎故障注入
+# 先做两项自检：层说明、引擎故障注入
 python3 platform/tools/wf.py guide
 python3 platform/tools/wf.py selftest
 ```
