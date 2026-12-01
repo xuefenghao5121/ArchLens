@@ -70,7 +70,7 @@ python3 platform/viz/server.py --port 8899
 
 ```bash
 mkdir -p /tmp/archlens-sandbox/platform
-cp -a platform/store /tmp/archlens-sandbox/platform/
+cp -a platform/store platform/schemas /tmp/archlens-sandbox/platform/
 # 可选：把 tasks/、domains/ 也复制进去，才能看到原有任务
 WF_ROOT=/tmp/archlens-sandbox python3 platform/viz/server.py --port 8899
 ```
