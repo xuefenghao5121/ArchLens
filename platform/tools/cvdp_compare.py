@@ -52,9 +52,35 @@ SUBMIT_TOOL = {"type": "function", "function": {
                   "additionalProperties": {"type": "string"}}}}}}
 CONFIGS = {
     "single_shot": "裸模型单发：只给 TASK.md + mini-repo，一次回复，无工具",
+    "ace_rtl": "业界专项 agent 复现（ACE-RTL 式 generate-test-reflect）：同模型同判分器，无平台层纪律",
     "l5": "平台单层 L5：领域工具、接口卡、平台侧隐藏 harness 判分",
     "flow": "平台缺陷修复流程：L1 观测 → L2 归因 → L5d 修复 → L8 结论",
 }
+
+# ACE-RTL（arXiv:2602.10218）= Generator + Reflector + Coordinator 的迭代循环。
+# 复现口径：三个角色都用同一个模型（GLM-5.3），与 l5 臂一致；被测变量是 agent 设计本身。
+# Generator 用小步工具循环实现（本端点模型在单发大工件时会把预算耗在思维链上，
+# 永远不输出工具调用；小步写入与 l5 臂同力学，也更贴近论文的迭代式部署形态）。
+ACE_ROUNDS = 3              # 宏观 generate-test-reflect 轮数
+ACE_INNER_CALLS = 16        # 每轮 Generator 最多模型调用数
+ACE_KEEP_LESSONS = 4        # Coordinator：上下文只保留最近 4 条反思教训
+ACE_TOOLS = [
+    {"type": "function", "function": {
+        "name": "write_file", "description": "写一个文件（相对本工作区）。RTL 写到目标路径；"
+         "testbench 固定写 tb/tb_top.sv（顶层模块名 tb_top，全部检查通过后 $display(\"TB_PASS\")）。",
+        "parameters": {"type": "object", "required": ["path", "content"], "properties": {
+            "path": {"type": "string"}, "content": {"type": "string"}}}}},
+    {"type": "function", "function": {
+        "name": "read_repo", "description": "读工作区里一个文本文件（repo 源码或自己写的文件）。",
+        "parameters": {"type": "object", "required": ["path"], "properties": {
+            "path": {"type": "string"}}}}},
+    {"type": "function", "function": {
+        "name": "run_sim", "description": "编译并运行 tb/tb_top.sv（Verilator）。返回是否 TB_PASS 与日志尾部。",
+        "parameters": {"type": "object", "properties": {}, "required": []}}},
+    {"type": "function", "function": {
+        "name": "done", "description": "本轮生成结束（自测已过或确认无法再改进）。",
+        "parameters": {"type": "object", "properties": {"note": {"type": "string"}}, "required": []}}},
+]
 
 
 def _now():
@@ -301,6 +327,200 @@ def _run_runner(case_id, solution_dir, timeout=1200):
                        timeout=timeout, env=env)
     out = (p.stdout or "") + ("\n" + p.stderr if p.stderr else "")
     return p.returncode, out
+
+
+def _ace_self_test(work):
+    """test 步：Verilator 编译并运行 agent 自写的 tb/tb_top.sv。
+
+    返回 (是否 TB_PASS, 日志尾部)。tb 不存在或编译失败都算失败并带回日志供反思。
+    """
+    tb = work / "tb" / "tb_top.sv"
+    if not tb.is_file():
+        return False, "缺少 tb/tb_top.sv——先用 write_file 写固定路径的 testbench。"
+    rtl = sorted(str(p.relative_to(work)) for p in (work / "rtl").rglob("*.sv"))
+    env_sh = ROOT / "toolchain" / "env.sh"
+    script = (
+        (f"source {env_sh} && " if env_sh.is_file() else "")
+        + "verilator --binary --timing -Wno-fatal -sv tb/tb_top.sv "
+        + " ".join(rtl)
+        + " --top-module tb_top -Mdir sim_ace >/dev/null 2>&1 && ./sim_ace/Vtb_top")
+    p = subprocess.run(["bash", "-lc", script], cwd=str(work), text=True,
+                       capture_output=True, timeout=240)
+    out = (p.stdout or "") + ("\n" + p.stderr if p.stderr else "")
+    return ("TB_PASS" in out and p.returncode == 0), out[-3000:]
+
+
+def _ace_tool_exec(name, args, work):
+    """Generator 的通用小工具：写文件 / 读文件 / 跑自测。无任何平台领域工具。"""
+    if name == "write_file":
+        rel = str(args.get("path") or "").lstrip("./")
+        p = (work / rel).resolve()
+        if work.resolve() not in p.parents:
+            return {"error": "只能写工作区内的路径"}
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(str(args.get("content") or ""), encoding="utf-8")
+        return {"path": rel, "bytes": p.stat().st_size}
+    if name == "read_repo":
+        rel = str(args.get("path") or "").lstrip("./")
+        p = (work / rel).resolve()
+        if work.resolve() not in p.parents or not p.is_file():
+            return {"error": "文件不在工作区内"}
+        return {"path": rel, "text": p.read_text(encoding="utf-8", errors="replace")[:16000]}
+    if name == "run_sim":
+        ok, log = _ace_self_test(work)
+        return {"tb_pass": ok, "log_tail": log[-2000:]}
+    return {"error": f"未知工具：{name}"}
+
+
+def _run_ace_rtl(case, problem, cfg, progress=None):
+    """ACE-RTL 臂：Generator（小步工具循环）→ test → Reflector → Coordinator。
+
+    与 l5 臂共用模型、可见输入、重试策略与平台侧判分；差别是这里没有层纪律、
+    类型化领域工具、接口卡与 gate——被测变量就是 agent 设计本身。
+    工作目录保留在 experiments 下，便于事后审计每一轮的提交与日志。
+    """
+    short = _safe_slug(case["case_id"].removeprefix("cvdp_agentic_"))
+    work = EXPERIMENT_DIR / "ace" / short
+    started = time.time()
+    retries, rounds_log = [], []
+    target = case.get("target") or _target_path(problem)
+    try:
+        if work.exists():
+            shutil.rmtree(work)
+        work.mkdir(parents=True)
+        packet = _ensure_eval_packet(case["case_id"], problem)
+        if (packet / "repo").is_dir():
+            shutil.copytree(packet / "repo", work / "repo")
+        spec = _visible_prompt(problem, target)
+        lessons = []
+        self_pass, last_log, calls = False, "", 0
+
+        def _say(msg):
+            if progress:
+                progress(msg)
+            rounds_log.append({"round": 0, "note": msg, "at": _now()})
+            (work / "ace-loop.json").write_text(
+                json.dumps({"case": case["case_id"], "rounds": rounds_log,
+                            "lessons": lessons}, ensure_ascii=False, indent=1),
+                encoding="utf-8")
+
+        for rnd in range(1, ACE_ROUNDS + 1):
+            _say(f"round {rnd}/{ACE_ROUNDS} 生成开始")
+            ctx = (f"{spec}\n\n## 已有教训（最近 {len(lessons)} 条）\n"
+                   + ("\n".join(f"- {x}" for x in lessons) or "（无）"))
+            if last_log:
+                ctx += f"\n\n## 上一轮自测输出（截尾）\n```\n{last_log}\n```"
+            ctx += (f"\n\n工作方式（严格照做）：每次调用只做一个动作，禁止长篇思考，立即调用工具。"
+                    f"第一步：read_repo 读 {target} 与规格相关文件；"
+                    "然后 write_file 写独立 testbench 到 tb/tb_top.sv；"
+                    "再写/改目标 RTL；run_sim 自测；按日志小步修正；自测通过后调用 done。")
+            messages = [{"role": "system", "content": "你是 RTL 工程师。每次只做一个动作，"
+                                                     "立即调用工具，不要输出分析。"},
+                        {"role": "user", "content": ctx}]
+            inner = 0
+            nudge = 0
+            while inner < ACE_INNER_CALLS:
+                msg = runtime._chat(
+                    cfg, messages, tools=ACE_TOOLS, max_tokens=6000,
+                    on_retry=lambda a, n, e: (retries.append({"round": rnd, "call": inner,
+                                                              "attempt": a, "of": n,
+                                                              "error": e}),
+                                              _say(f"round {rnd} 调用重试 {a}/{n}: {e}")))
+                calls += 1
+                inner += 1
+                content = msg.get("content") or ""
+                m = {"role": "assistant", "content": content}
+                calls_list = msg.get("tool_calls") or []
+                if calls_list:
+                    m["tool_calls"] = calls_list
+                messages.append(m)
+                if not calls_list:
+                    # 推理截断/空回复：轻推一次再继续，连续两次才结束本轮
+                    nudge += 1
+                    if nudge >= 2:
+                        _say(f"round {rnd} 模型连续未调用工具（第 {inner} 步），本轮结束")
+                        break
+                    messages.append({"role": "user", "content":
+                                     "继续。立即调用下一个工具，不要输出分析。"})
+                    continue
+                stop = False
+                for call in calls_list:
+                    fn = call.get("function") or {}
+                    name = fn.get("name") or ""
+                    try:
+                        cargs = json.loads(fn.get("arguments") or "{}")
+                    except json.JSONDecodeError:
+                        cargs = {}
+                    if name == "done":
+                        result = {"ok": True, "note": cargs.get("note", "")}
+                        stop = True
+                    else:
+                        result = _ace_tool_exec(name, cargs, work)
+                        if name == "run_sim" and result.get("tb_pass"):
+                            self_pass = True
+                        if name == "write_file":
+                            _say(f"round {rnd} 写 {result.get('path')}")
+                    messages.append({"role": "tool", "tool_call_id": call.get("id", ""),
+                                     "name": name,
+                                     "content": json.dumps(result, ensure_ascii=False)})
+                if stop:
+                    _say(f"round {rnd} 模型声明完成")
+                    break
+            # test（本轮终判）
+            self_pass, last_log = _ace_self_test(work)
+            _say(f"round {rnd} 自测 {'PASS' if self_pass else 'FAIL'}")
+            rounds_log.append({"round": rnd, "self_test_pass": self_pass,
+                               "inner_calls": inner})
+            if self_pass or rnd == ACE_ROUNDS:
+                break
+            # Reflector
+            rmsg = runtime._chat(
+                cfg,
+                [{"role": "system", "content": "你是验证工程师。只输出 ≤200 字的诊断："
+                                               "失败原因 + 下一轮修改要点。不要写代码。"},
+                 {"role": "user", "content": f"规格目标：{target}\n失败日志（截尾）：\n{last_log}"}],
+                tools=[],
+                on_retry=lambda a, n, e: retries.append({"round": rnd, "reflect": True,
+                                                         "attempt": a, "of": n, "error": e}),
+                max_tokens=1024)
+            calls += 1
+            note = _clean_reflection(rmsg.get("content") or "")
+            lessons = lessons[-(ACE_KEEP_LESSONS - 1):] + [note or "（反思为空：重读日志再修）"]
+            # Coordinator：反思并入上下文，旧日志由 round 开头的截尾日志携带
+        # 平台侧判分（与 l5 臂同一把尺子）；先清掉自测的构建产物，判分器只该看到源码
+        shutil.rmtree(work / "sim_ace", ignore_errors=True)
+        rc, out = _run_runner(case["case_id"], work)
+        verdict = "pass" if rc == 0 else "fail"
+        files = sorted(str(p.relative_to(work)) for p in work.rglob("*.sv"))
+        row = {
+            "run_id": f"CMP-ACE-{short}", "case_id": case["case_id"], "config": "ace_rtl",
+            "status": verdict, "verdict": verdict, "turns": calls,
+            "duration_s": round(time.time() - started, 1),
+            "self_test_pass": self_pass,
+            "rounds_used": sum(1 for e in rounds_log if e.get("round", 0) >= 1),
+            "files": files, "retries": retries,
+            "workdir": str(work.relative_to(ROOT)),
+            "score": out[-4000:], "error": "",
+        }
+        (work / "ace-loop.json").write_text(
+            json.dumps({"case": case["case_id"], "rounds": rounds_log, "lessons": lessons},
+                       ensure_ascii=False, indent=1), encoding="utf-8")
+        return row
+    except Exception as e:  # noqa: BLE001
+        return {
+            "run_id": f"CMP-ACE-{short}", "case_id": case["case_id"], "config": "ace_rtl",
+            "status": "error", "verdict": "", "turns": 0,
+            "duration_s": round(time.time() - started, 1),
+            "self_test_pass": False,
+            "rounds_used": sum(1 for e in rounds_log if e.get("round", 0) >= 1),
+            "files": [], "retries": retries, "workdir": str(work.relative_to(ROOT)),
+            "score": "", "error": f"{type(e).__name__}: {e}",
+        }
+
+
+def _clean_reflection(text):
+    lines = [l for l in str(text or "").splitlines() if l.strip()]
+    return " ".join(lines)[:400]
 
 
 def _run_single_shot(case, problem, cfg):
@@ -593,8 +813,9 @@ def cmd_run(args):
     if args.limit:
         picked = picked[: args.limit]
     existing = {(r["case_id"], r["config"]) for r in _load_runs()}
-    cfg = runtime.load_config() if args.config == "single_shot" else None
-    if args.config == "single_shot" and not (cfg.get("base_url") and cfg.get("model") and cfg.get("api_key")):
+    needs_model = args.config in ("single_shot", "ace_rtl")
+    cfg = runtime.load_config() if needs_model else None
+    if needs_model and not (cfg.get("base_url") and cfg.get("model") and cfg.get("api_key")):
         raise SystemExit("运行时还没配置模型：先在运行时配置 base_url / model / api_key")
     problems = _load_problems()
     n = 0
@@ -611,6 +832,9 @@ def cmd_run(args):
             _ensure_eval_packet(case["case_id"], problems[case["case_id"]])
             if args.config == "single_shot":
                 row = _run_single_shot(case, problems[case["case_id"]], cfg)
+            elif args.config == "ace_rtl":
+                row = _run_ace_rtl(case, problems[case["case_id"]], cfg,
+                                   progress=lambda m: print(f"  [ace] {m}", flush=True))
             else:
                 row = _run_l5(case, create=args.create_l5, config=args.config)
         row["recorded_at"] = _now()

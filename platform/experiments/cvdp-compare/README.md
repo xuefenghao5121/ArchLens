@@ -27,6 +27,9 @@ python3 platform/tools/cvdp_compare.py prepare
 # 2. 单发基线；--limit 控制成本
 python3 platform/tools/cvdp_compare.py run --config single_shot --limit 5
 
+# 2b. ACE-RTL 臂（业界专项 agent 复现：Generator 小步工具循环 + Reflector + Coordinator）
+python3 platform/tools/cvdp_compare.py run --config ace_rtl --limit 5
+
 # 3. L5：先复用已有层包；没有层包才加 --create-l5
 python3 platform/tools/cvdp_compare.py run --config l5 --limit 5
 python3 platform/tools/cvdp_compare.py run --config l5 --limit 5 --create-l5
@@ -62,6 +65,14 @@ FAIL（零长度边界）；`lfsr_0005` FAIL（输出 PRBS 不一致）。`axis_
 
 `single_shot` 只有 barrel 得到有效结果（PASS）；APG/axis/lfsr 都卡在模型端点
 超时或只返回 reasoning、不返回最终内容，记为基建错误，不进入配对。
+
+`ace_rtl` 是 ACE-RTL 的复现臂（同模型、同可见输入、同平台判分；无平台层纪律）：
+
+- 结构：生成器小步工具循环（read_repo / write_file / run_sim / done）+ 自测 + 反思 + 教训保留
+- `barrel_shifter_0002` PASS（33.6s，1 轮），与 single_shot、L5 三臂同过
+- `lfsr_0005` FAIL（389.4s，3 轮，自测 PASS 但隐藏 harness 挂）
+- 端点注意事项：模型在长 spec 上会无限推理，单次调用必须设 token 上限；
+  `max_tokens=6000` + “每次只做一个动作”的首步指令是可用配置
 
 `flow` 配置已接入，但 L1 需要人签字，且 CVDP case 输入包要先生成；当前没有
 可用的 flow 判分结果。`flow` 不适合无人值守批量跑，除非人逐层签字。

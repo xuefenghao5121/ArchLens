@@ -1,6 +1,6 @@
 {
  "experiment_id": "CVDP-COMPARE-20261130",
- "created_at": "2026-11-30T22:46:55",
+ "created_at": "2026-12-01T10:40:41",
  "purpose": "在同一批 unseen CVDP agentic case 上比较单发基线与平台 L5 工作流",
  "dataset": "benchmarks/cvdp-data/cvdp_v1.1.0_agentic_code_generation_no_commercial.jsonl",
  "dataset_sha256": "2007f4311ed731a985a4ed9187479ad2cfc2462bc4013eba0d72a9f35642fdcf",
@@ -16,6 +16,10 @@
  "configs": {
   "single_shot": {
    "description": "裸模型单发：只给 TASK.md + mini-repo，一次回复，无工具",
+   "turns": "single_shot=1；l5=运行时 max_turns"
+  },
+  "ace_rtl": {
+   "description": "业界专项 agent 复现（ACE-RTL 式 generate-test-reflect）：同模型同判分器，无平台层纪律",
    "turns": "single_shot=1；l5=运行时 max_turns"
   },
   "l5": {

@@ -352,8 +352,14 @@ def cmd_run_agentic(args):
     sol_dir = Path(args.solution_dir)
     solution_files = {}
     for f in sorted(sol_dir.rglob("*")):
-        if f.is_file():
-            solution_files[str(f.relative_to(sol_dir))] = f.read_text()
+        if not f.is_file():
+            continue
+        # 解法目录可能混入仿真构建产物（二进制）；RTL 解法都是文本，跳过不可解码文件
+        try:
+            solution_files[str(f.relative_to(sol_dir))] = f.read_text(encoding="utf-8")
+        except UnicodeDecodeError:
+            print(f"  [skip] 非文本文件：{f.relative_to(sol_dir)}")
+            continue
     if not solution_files:
         print(f"解法目录为空: {sol_dir}")
         sys.exit(1)
