@@ -206,11 +206,12 @@ platform/
 ├── locales/      平台生成文案的中英文目录
 ├── templates/    领域包与交付物的模板
 ├── caselaw/      判例库
-├── reviews/      设计评审与可复现的引擎探针
+├── reviews/      可复现的引擎探针
 └── viz/          服务端、回归、命令行冒烟、API 跳转页
 frontend/         React 界面（src/i18n/ 为页面级中英文文案）
 adapters/         仿真器适配器
 env/              工具链与构建配方
+host-bindings/    跨平台通用 agent 定义（agents/）与方法论副本（manual/）
 ```
 
 ## 一些设计取舍
