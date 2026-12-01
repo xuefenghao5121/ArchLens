@@ -5521,7 +5521,7 @@ def cmd_state_export(w, args):
         validation = env.get("validation", {})
         pid = ident["package_id"]
         task, it = w.iteration_of(env, tasks)
-        card = layer_card(w, env, tasks, pkg_index)
+        card = layer_card(w, env, tasks, pkg_index, lang=i18n.task_lang(task))
         entry = {
             "package_id": pid,
             "task_id": task["task_id"] if task else None,
