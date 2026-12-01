@@ -43,3 +43,6 @@ __pycache__/
 # ---- 会话备份与计划（.zcode/agents/ 是生成物，进库）----
 .zcode/backups/
 .zcode/plans/
+
+# 评测/对比实验：研究过程与结果，不属于平台发布
+/platform/experiments/
